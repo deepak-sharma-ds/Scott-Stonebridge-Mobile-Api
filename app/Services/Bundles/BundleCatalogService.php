@@ -87,7 +87,8 @@ class BundleCatalogService
     }
 
     /**
-     * Variants by SKU (exact, case-insensitive), keyed by lower-cased SKU: [['label' => 'Product (Variant)', 'price' => 7.0], ...].
+     * Variants by SKU (exact, case-insensitive), keyed by lower-cased SKU:
+     * [['variant_id' => 'gid://…', 'product_id' => 'gid://…', 'sku' => 'A1', 'label' => 'Product (Variant)', 'price' => 7.0], ...].
      * Archived products are ignored.
      */
     public function variantsBySku(array $skus): array
@@ -101,7 +102,7 @@ class BundleCatalogService
             $data = $this->client->query(<<<'GQL'
                 query($q: String!) {
                     productVariants(first: 250, query: $q) {
-                        nodes { sku title price product { title status } }
+                        nodes { id sku title price product { id title status } }
                     }
                 }
             GQL, ['q' => $search]);
@@ -112,7 +113,13 @@ class BundleCatalogService
                     continue;
                 }
                 $variant = ($v['title'] ?? '') !== '' && $v['title'] !== 'Default Title' ? " ({$v['title']})" : '';
-                $result[$key][] = ['sku' => trim($v['sku']), 'label' => ($v['product']['title'] ?? $v['sku']) . $variant, 'price' => (float) $v['price']];
+                $result[$key][] = [
+                    'variant_id' => $v['id'] ?? null,
+                    'product_id' => $v['product']['id'] ?? null,
+                    'sku'        => trim($v['sku']),
+                    'label'      => ($v['product']['title'] ?? $v['sku']) . $variant,
+                    'price'      => (float) $v['price'],
+                ];
             }
         }
 

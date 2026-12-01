@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\ShopifyApp;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\ShopifyApp\FunnelDraftRequest;
 use App\Http\Requests\ShopifyApp\FunnelRequest;
 use App\Models\Funnels\Funnel;
 use App\Models\Funnels\FunnelItem;
@@ -13,6 +14,7 @@ use App\Services\Funnels\FunnelSyncService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 /**
@@ -24,8 +26,7 @@ class FunnelApiController extends Controller
         protected FunnelService $funnels,
         protected FunnelSyncService $sync,
         protected FunnelAnalyticsService $analytics,
-    ) {
-    }
+    ) {}
 
     public function index(Request $request): JsonResponse
     {
@@ -34,7 +35,7 @@ class FunnelApiController extends Controller
 
         $page = Funnel::with('items')
             ->when(in_array($request->status, [Funnel::ACTIVE, Funnel::INACTIVE], true), fn ($q) => $q->where('status', $request->status))
-            ->when($request->filled('q'), fn ($q) => $q->where('name', 'like', '%' . $request->q . '%'))
+            ->when($request->filled('q'), fn ($q) => $q->where('name', 'like', '%'.$request->q.'%'))
             ->orderBy($sort, $request->direction === 'asc' ? 'asc' : 'desc')
             ->paginate($perPage);
 
@@ -47,8 +48,8 @@ class FunnelApiController extends Controller
                 'total' => $page->total(), 'from' => $page->firstItem(), 'to' => $page->lastItem(),
             ],
             'counts' => [
-                'all'      => Funnel::count(),
-                'active'   => Funnel::where('status', Funnel::ACTIVE)->count(),
+                'all' => Funnel::count(),
+                'active' => Funnel::where('status', Funnel::ACTIVE)->count(),
                 'inactive' => Funnel::where('status', Funnel::INACTIVE)->count(),
             ],
         ]);
@@ -57,10 +58,10 @@ class FunnelApiController extends Controller
     public function defaults(): JsonResponse
     {
         return response()->json([
-            'trigger'      => FunnelDefaults::trigger(),
-            'placements'   => FunnelDefaults::placements(),
-            'settings'     => FunnelDefaults::settings(),
-            'design'       => FunnelDefaults::design(),
+            'trigger' => FunnelDefaults::trigger(),
+            'placements' => FunnelDefaults::placements(),
+            'settings' => FunnelDefaults::settings(),
+            'design' => FunnelDefaults::design(),
             'translations' => FunnelDefaults::translations(),
         ]);
     }
@@ -81,19 +82,39 @@ class FunnelApiController extends Controller
     }
 
     /**
+     * Wizard "Next" on a new funnel: stores what the step supplied as a draft (ADR 0030).
+     */
+    public function storeDraft(FunnelDraftRequest $request): JsonResponse
+    {
+        return $this->persistDraft($request, null);
+    }
+
+    /**
+     * Wizard "Next" on a draft: only never-published funnels persist per step.
+     */
+    public function updateDraft(FunnelDraftRequest $request, Funnel $funnel): JsonResponse
+    {
+        if (! $funnel->isDraft()) {
+            return $this->fail('This funnel has been published. Changes to a published funnel are saved with Save.', 422);
+        }
+
+        return $this->persistDraft($request, $funnel);
+    }
+
+    /**
      * Validate only (live preview totals, MAP, SKUs).
      */
     public function preview(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'items'                  => ['required', 'array', 'min:1', 'max:20'],
-            'items.*.variant_id'     => ['required', 'string'],
-            'items.*.quantity'       => ['required', 'integer', 'min:1'],
-            'items.*.discount_type'  => ['required', 'in:percentage,fixed,none'],
+            'items' => ['required', 'array', 'min:1', 'max:20'],
+            'items.*.variant_id' => ['required', 'string'],
+            'items.*.quantity' => ['required', 'integer', 'min:1'],
+            'items.*.discount_type' => ['required', 'in:percentage,fixed,none'],
             'items.*.discount_value' => ['nullable', 'numeric', 'min:0'],
-            'trigger'                => ['nullable', 'array'],
-            'placements'             => ['nullable', 'array'],
-            'settings'               => ['nullable', 'array'],
+            'trigger' => ['nullable', 'array'],
+            'placements' => ['nullable', 'array'],
+            'settings' => ['nullable', 'array'],
         ]);
 
         try {
@@ -103,10 +124,10 @@ class FunnelApiController extends Controller
         }
 
         return response()->json([
-            'errors'   => $prepared['errors'],
+            'errors' => $prepared['errors'],
             'warnings' => $prepared['warnings'],
-            'totals'   => $prepared['totals'],
-            'items'    => array_map(fn ($i) => ['variant_id' => $i['variant_id'], 'discounted' => $i['discounted'], 'price' => $i['price']], $prepared['items']),
+            'totals' => $prepared['totals'],
+            'items' => array_map(fn ($i) => ['variant_id' => $i['variant_id'], 'discounted' => $i['discounted'], 'price' => $i['price']], $prepared['items']),
         ]);
     }
 
@@ -129,7 +150,7 @@ class FunnelApiController extends Controller
         } catch (Throwable $e) {
             $funnel->update(['status' => $previous]);
 
-            return $this->fail('Shopify sync failed: ' . $this->message($e), 502);
+            return $this->fail('Shopify sync failed: '.$this->message($e), 502);
         }
 
         return $this->ok($funnel, $status === Funnel::ACTIVE
@@ -142,7 +163,7 @@ class FunnelApiController extends Controller
         try {
             $this->sync->sync($funnel->load('items'), 'resync');
         } catch (Throwable $e) {
-            return $this->fail('Sync failed: ' . $this->message($e), 502);
+            return $this->fail('Sync failed: '.$this->message($e), 502);
         }
 
         $funnel->update(['needs_review' => false, 'review_reason' => null]);
@@ -166,10 +187,13 @@ class FunnelApiController extends Controller
 
     public function destroy(Funnel $funnel): JsonResponse
     {
-        try {
-            $this->sync->remove($funnel);
-        } catch (Throwable $e) {
-            return $this->fail('Could not remove the funnel discount in Shopify: ' . $this->message($e), 502);
+        // A never-published draft has no discount and is not in the storefront config: nothing to undo in Shopify.
+        if (! ($funnel->isDraft() && empty($funnel->discount_ids))) {
+            try {
+                $this->sync->remove($funnel);
+            } catch (Throwable $e) {
+                return $this->fail('Could not remove the funnel discount in Shopify: '.$this->message($e), 502);
+            }
         }
 
         $funnel->delete();
@@ -179,6 +203,19 @@ class FunnelApiController extends Controller
 
     // ------------------------------------------------------------------
 
+    protected function persistDraft(FunnelDraftRequest $request, ?Funnel $funnel): JsonResponse
+    {
+        try {
+            $funnel = $this->funnels->saveDraft($funnel, $request->funnelData());
+        } catch (ValidationException $e) {
+            throw $e;
+        } catch (Throwable $e) {
+            return $this->fail('Could not load products from Shopify: '.$this->message($e), 502);
+        }
+
+        return $this->ok($funnel, 'Draft saved.');
+    }
+
     protected function persist(FunnelRequest $request, ?Funnel $funnel): JsonResponse
     {
         $data = $request->funnelData();
@@ -186,7 +223,7 @@ class FunnelApiController extends Controller
         try {
             $prepared = $this->funnels->prepare($data);
         } catch (Throwable $e) {
-            return $this->fail('Could not load products from Shopify: ' . $this->message($e), 502);
+            return $this->fail('Could not load products from Shopify: '.$this->message($e), 502);
         }
 
         // Saving as inactive is allowed with warnings; errors always block.
@@ -200,10 +237,10 @@ class FunnelApiController extends Controller
             $this->sync->sync($funnel, $funnel->wasRecentlyCreated ? 'create' : 'update');
         } catch (Throwable $e) {
             return response()->json([
-                'message'    => 'Funnel saved, but the Shopify sync failed: ' . $this->message($e) . ' Use "Sync to Shopify" to retry.',
+                'message' => 'Funnel saved, but the Shopify sync failed: '.$this->message($e).' Use "Sync to Shopify" to retry.',
                 'sync_error' => true,
-                'warnings'   => $prepared['warnings'],
-                'data'       => $this->detail($funnel->fresh('items')),
+                'warnings' => $prepared['warnings'],
+                'data' => $this->detail($funnel->fresh('items')),
             ]);
         }
 
@@ -220,27 +257,28 @@ class FunnelApiController extends Controller
                 'variant_id' => $i->variant_id, 'quantity' => $i->quantity, 'max_quantity' => $i->max_quantity,
                 'discount_type' => $i->discount_type, 'discount_value' => (float) $i->discount_value,
             ])->all(),
-            'trigger'    => $funnel->trigger,
+            'trigger' => $funnel->trigger,
             'placements' => $funnel->placements,
-            'settings'   => $funnel->settings,
+            'settings' => $funnel->settings,
         ];
     }
 
     protected function row(Funnel $f, array $totals): array
     {
         return [
-            'id'           => $f->id,
-            'name'         => $f->name,
-            'status'       => $f->status,
-            'published'    => $f->published_at !== null,
-            'sync_status'  => $f->sync_status,
+            'id' => $f->id,
+            'name' => $f->name,
+            'status' => $f->status,
+            'published' => $f->published_at !== null,
+            'draft_step' => $f->draft_step,
+            'sync_status' => $f->sync_status,
             'needs_review' => $f->needs_review,
-            'pages'        => $f->pageLabels(),
-            'triggers'     => $this->triggerSummary($f),
-            'items_count'  => $f->items->sum('quantity'),
-            'conversions'  => $totals['conversions'],
-            'revenue'      => $totals['revenue'],
-            'updated_at'   => $f->updated_at?->toIso8601String(),
+            'pages' => $f->pageLabels(),
+            'triggers' => $this->triggerSummary($f),
+            'items_count' => $f->items->sum('quantity'),
+            'conversions' => $totals['conversions'],
+            'revenue' => $totals['revenue'],
+            'updated_at' => $f->updated_at?->toIso8601String(),
         ];
     }
 
@@ -270,31 +308,31 @@ class FunnelApiController extends Controller
         $totals = $this->analytics->totalsByFunnel([$f->id])[$f->id] ?? ['conversions' => 0, 'revenue' => 0];
 
         return $this->row($f, $totals) + [
-            'trigger'         => FunnelDefaults::merge('trigger', $f->trigger),
-            'placements'      => FunnelDefaults::merge('placements', $f->placements),
-            'settings'        => FunnelDefaults::merge('settings', $f->settings),
-            'design'          => FunnelDefaults::merge('design', $f->design),
-            'translations'    => FunnelDefaults::merge('translations', $f->translations),
-            'discounts'       => $this->checkoutLabels($f),
-            'last_synced_at'  => $f->last_synced_at?->toIso8601String(),
+            'trigger' => FunnelDefaults::merge('trigger', $f->trigger),
+            'placements' => FunnelDefaults::merge('placements', $f->placements),
+            'settings' => FunnelDefaults::merge('settings', $f->settings),
+            'design' => FunnelDefaults::merge('design', $f->design),
+            'translations' => FunnelDefaults::merge('translations', $f->translations),
+            'discounts' => $this->checkoutLabels($f),
+            'last_synced_at' => $f->last_synced_at?->toIso8601String(),
             'last_sync_error' => $f->last_sync_error,
-            'review_reason'   => $f->review_reason,
-            'created_at'      => $f->created_at?->toIso8601String(),
-            'items'           => $f->items->map(fn (FunnelItem $i) => [
-                'variant_id'     => $i->variant_id,
-                'product_id'     => $i->product_id,
-                'title'          => $i->title,
-                'product_title'  => $i->product_title,
-                'variant_title'  => $i->variant_title,
-                'handle'         => $i->handle,
-                'sku'            => $i->sku,
-                'image'          => $i->image_url,
-                'price'          => (float) $i->price,
-                'quantity'       => $i->quantity,
-                'max_quantity'   => $i->max_quantity,
-                'discount_type'  => $i->discount_type,
+            'review_reason' => $f->review_reason,
+            'created_at' => $f->created_at?->toIso8601String(),
+            'items' => $f->items->map(fn (FunnelItem $i) => [
+                'variant_id' => $i->variant_id,
+                'product_id' => $i->product_id,
+                'title' => $i->title,
+                'product_title' => $i->product_title,
+                'variant_title' => $i->variant_title,
+                'handle' => $i->handle,
+                'sku' => $i->sku,
+                'image' => $i->image_url,
+                'price' => (float) $i->price,
+                'quantity' => $i->quantity,
+                'max_quantity' => $i->max_quantity,
+                'discount_type' => $i->discount_type,
                 'discount_value' => (float) $i->discount_value,
-                'discounted'     => $i->discounted_price,
+                'discounted' => $i->discounted_price,
             ])->values()->all(),
         ];
     }
@@ -304,12 +342,12 @@ class FunnelApiController extends Controller
         $t = FunnelDefaults::merge('trigger', $f->trigger);
 
         return [
-            'all'         => (bool) $t['all'],
-            'cart_value'  => ($t['cart_value']['enabled'] ?? false) ? (float) $t['cart_value']['min'] : null,
-            'products'    => array_slice(array_map(fn ($p) => ['title' => $p['title'] ?? '', 'image' => $p['image'] ?? null], $t['products']), 0, 3),
-            'product_count'    => count($t['products']),
+            'all' => (bool) $t['all'],
+            'cart_value' => ($t['cart_value']['enabled'] ?? false) ? (float) $t['cart_value']['min'] : null,
+            'products' => array_slice(array_map(fn ($p) => ['title' => $p['title'] ?? '', 'image' => $p['image'] ?? null], $t['products']), 0, 3),
+            'product_count' => count($t['products']),
             'collection_count' => count($t['collections']),
-            'tag_count'        => count($t['tags']),
+            'tag_count' => count($t['tags']),
         ];
     }
 
