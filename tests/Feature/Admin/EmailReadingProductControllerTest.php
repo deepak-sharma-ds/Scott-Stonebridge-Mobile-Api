@@ -53,6 +53,66 @@ class EmailReadingProductControllerTest extends TestCase
         Storage::disk('public')->assertExists('reading-header-images/'.$product->header_image);
     }
 
+    public function test_automation_enabled_requires_the_email_and_prompt_fields(): void
+    {
+        $response = $this->actingAs(User::factory()->create())
+            ->post(route('admin.email-reading-products.store'), [
+                'shopify_product_id' => 222,
+                'name' => 'Automated Reading',
+                'is_automation_enabled' => '1',
+            ]);
+
+        $response->assertSessionHasErrors([
+            'email_subject', 'header_image', 'email_content', 'email_footer', 'prompt_template',
+        ]);
+        $this->assertSame(0, EmailReadingProduct::count());
+    }
+
+    public function test_automation_disabled_does_not_require_the_email_and_prompt_fields(): void
+    {
+        $response = $this->actingAs(User::factory()->create())
+            ->post(route('admin.email-reading-products.store'), [
+                'shopify_product_id' => 222,
+                'name' => 'Manual Reading',
+            ]);
+
+        $response->assertSessionHasNoErrors()
+            ->assertRedirect(route('admin.email-reading-products.index'));
+
+        $product = EmailReadingProduct::where('shopify_product_id', 222)->firstOrFail();
+        $this->assertFalse($product->is_automation_enabled);
+        $this->assertNull($product->prompt_template);
+    }
+
+    public function test_automation_enabled_passes_when_all_fields_are_supplied(): void
+    {
+        Storage::fake('public');
+
+        $this->actingAs(User::factory()->create())
+            ->post(route('admin.email-reading-products.store'), $this->payload([
+                'is_automation_enabled' => '1',
+                'header_image' => UploadedFile::fake()->image('banner.jpg'),
+                'email_content' => 'Intro.',
+                'email_footer' => 'Footer.',
+            ]))
+            ->assertSessionHasNoErrors();
+
+        $this->assertTrue(EmailReadingProduct::where('slug', 'love-reading')->firstOrFail()->is_automation_enabled);
+    }
+
+    public function test_automation_enabled_update_accepts_an_already_stored_header_image(): void
+    {
+        $product = EmailReadingProduct::create(array_merge($this->payload(), ['header_image' => 'existing.jpg']));
+
+        $this->actingAs(User::factory()->create())
+            ->put(route('admin.email-reading-products.update', $product), $this->payload([
+                'is_automation_enabled' => '1',
+                'email_content' => 'Intro.',
+                'email_footer' => 'Footer.',
+            ]))
+            ->assertSessionHasNoErrors();
+    }
+
     public function test_updating_without_a_new_upload_preserves_the_existing_header_image(): void
     {
         Storage::fake('public');
@@ -139,6 +199,49 @@ class EmailReadingProductControllerTest extends TestCase
 
             return str_contains($systemMessage, 'TEST SPECIFIC CONTRACT');
         });
+    }
+
+    public function test_prompt_test_sends_uploaded_image_to_openai_without_storing_it(): void
+    {
+        Storage::fake('private');
+        OpenAI::fake([
+            CreateResponse::fake([
+                'choices' => [
+                    ['message' => ['role' => 'assistant', 'content' => '## Seen']],
+                ],
+            ]),
+        ]);
+
+        $this->actingAs(User::factory()->create())
+            ->post(route('admin.email-reading-products.test'), [
+                'prompt_template' => 'Photo: {{ $photo }}.',
+                'images' => ['photo' => UploadedFile::fake()->image('hand.jpg', 400, 400)],
+            ], ['Accept' => 'application/json'])
+            ->assertOk()
+            ->assertJsonPath('success', true);
+
+        OpenAI::assertSent(Chat::class, function (string $method, array $parameters): bool {
+            $user = collect($parameters['messages'])->firstWhere('role', 'user')['content'] ?? [];
+
+            $system = collect($parameters['messages'])->firstWhere('role', 'system')['content'] ?? '';
+
+            return is_array($user)
+                && str_contains($system, config('email_reading.image_system_prompt'))
+                && str_contains($user[0]['text'], "[the customer's image is attached]")
+                && str_starts_with($user[1]['image_url']['url'], 'data:image/jpeg;base64,');
+        });
+
+        $this->assertSame([], Storage::disk('private')->allFiles());
+    }
+
+    public function test_prompt_test_rejects_a_non_image_upload(): void
+    {
+        $this->actingAs(User::factory()->create())
+            ->post(route('admin.email-reading-products.test'), [
+                'prompt_template' => 'Photo: {{ $photo }}.',
+                'images' => ['photo' => UploadedFile::fake()->create('notes.pdf', 10, 'application/pdf')],
+            ], ['Accept' => 'application/json'])
+            ->assertStatus(422);
     }
 
     public function test_preview_requires_authentication(): void
