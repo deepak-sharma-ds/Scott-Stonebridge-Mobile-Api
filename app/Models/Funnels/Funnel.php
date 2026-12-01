@@ -4,29 +4,32 @@ namespace App\Models\Funnels;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Carbon;
 
 class Funnel extends Model
 {
     use SoftDeletes;
 
     public const ACTIVE = 'active';
+
     public const INACTIVE = 'inactive';
 
     protected $fillable = [
-        'shop_domain', 'name', 'status', 'trigger', 'placements', 'settings', 'design', 'translations',
+        'shop_domain', 'name', 'status', 'draft_step', 'trigger', 'placements', 'settings', 'design', 'translations',
         'published_at', 'discount_ids', 'sync_status', 'last_sync_error', 'last_synced_at', 'needs_review', 'review_reason', 'bundle_id',
     ];
 
     protected $casts = [
-        'trigger'        => 'array',
-        'placements'     => 'array',
-        'settings'       => 'array',
-        'design'         => 'array',
-        'translations'   => 'array',
-        'discount_ids'   => 'array',
-        'needs_review'   => 'boolean',
+        'trigger' => 'array',
+        'placements' => 'array',
+        'settings' => 'array',
+        'design' => 'array',
+        'translations' => 'array',
+        'discount_ids' => 'array',
+        'needs_review' => 'boolean',
+        'draft_step' => 'integer',
         'last_synced_at' => 'datetime',
-        'published_at'   => 'datetime',
+        'published_at' => 'datetime',
     ];
 
     protected static function booted(): void
@@ -35,6 +38,7 @@ class Funnel extends Model
         static::saving(function (Funnel $funnel) {
             if ($funnel->status === self::ACTIVE && ! $funnel->published_at) {
                 $funnel->published_at = now();
+                $funnel->draft_step = null;
             }
         });
     }
@@ -60,6 +64,14 @@ class Funnel extends Model
     }
 
     /**
+     * Never been live: still a draft (ADR 0030). Once published it is active or paused, never a draft again.
+     */
+    public function isDraft(): bool
+    {
+        return $this->published_at === null;
+    }
+
+    /**
      * Live on the storefront right now (active and inside the schedule, if any).
      */
     public function isLive(?\DateTimeInterface $at = null): bool
@@ -68,7 +80,7 @@ class Funnel extends Model
             return false;
         }
 
-        $at = $at ? \Illuminate\Support\Carbon::instance($at) : now();
+        $at = $at ? Carbon::instance($at) : now();
         $start = $this->settings['starts_at'] ?? null;
         $end = $this->settings['ends_at'] ?? null;
 

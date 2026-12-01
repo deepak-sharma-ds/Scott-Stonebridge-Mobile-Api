@@ -2,21 +2,31 @@
 
 namespace App\Services\Funnels;
 
-use App\Models\Bundles\BundleMapPrice;
 use App\Models\Funnels\Funnel;
 use App\Models\Funnels\FunnelItem;
 use App\Services\Bundles\BundleCatalogService;
+use App\Services\Bundles\MapPriceLookup;
 use App\Services\Bundles\ShopifyBundleCredentials;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Validates funnel input against live Shopify data and PKB rules, and persists it.
  */
 class FunnelService
 {
-    public function __construct(protected BundleCatalogService $catalog)
-    {
-    }
+    public const STATUS_ACTIVE = 'ACTIVE';
+
+    public const STATUS_UNLISTED = 'UNLISTED';
+
+    public const STATUS_DRAFT = 'DRAFT';
+
+    public const UNTITLED_DRAFT = 'Untitled funnel';
+
+    public function __construct(
+        protected BundleCatalogService $catalog,
+        protected MapPriceLookup $mapPrices,
+    ) {}
 
     /**
      * Resolve offer items against Shopify and run all business rules.
@@ -32,8 +42,8 @@ class FunnelService
         $rows = array_values($data['items'] ?? []);
 
         $variants = $this->catalog->fetchVariants(array_column($rows, 'variant_id'));
-        $mapBySku = BundleMapPrice::whereIn('sku', collect($variants)->pluck('sku')->filter())->pluck('map_price', 'sku')
-            ->map(fn ($p) => (float) $p)->all();
+        // MAP: variant ID first, SKU second (ADR 0029).
+        $mapByVariant = $this->mapPrices->forVariants($variants);
         $enforceMap = (bool) config('bundles.map.enforce');
         $requireAllMap = (bool) config('bundles.map.require_all_skus');
 
@@ -41,10 +51,11 @@ class FunnelService
             $variant = $variants[$row['variant_id']] ?? null;
             if (! $variant) {
                 $errors[] = "An offer product no longer exists in Shopify ({$row['variant_id']}).";
+
                 continue;
             }
 
-            $label = $variant['product_title'] . ($variant['variant_title'] && $variant['variant_title'] !== 'Default Title' ? " ({$variant['variant_title']})" : '');
+            $label = $variant['product_title'].($variant['variant_title'] && $variant['variant_title'] !== 'Default Title' ? " ({$variant['variant_title']})" : '');
             $type = $row['discount_type'] ?? FunnelItem::PERCENTAGE;
             $value = (float) ($row['discount_value'] ?? 0);
             $price = (float) $variant['price'];
@@ -60,7 +71,7 @@ class FunnelService
                 $errors[] = "{$label} is an old bundle product and can't be used in a funnel.";
             }
             if (! $variant['sku']) {
-                $errors[] = "{$label} has no SKU. The warehouse fulfils by SKU.";
+                $warnings[] = "{$label} has no SKU. The warehouse fulfils by SKU, so add one in Shopify (product → variant → SKU) before orders with this product are shipped.";
             }
             if ($type === FunnelItem::PERCENTAGE && ($value <= 0 || $value >= 100)) {
                 $errors[] = "{$label}: the percentage discount must be between 0 and 100.";
@@ -77,17 +88,20 @@ class FunnelService
 
             // MAP: the price the customer pays after the bundle discount must not go below MAP.
             $sku = $variant['sku'];
-            if ($sku && array_key_exists($sku, $mapBySku)) {
-                if (round($discounted, 2) < $mapBySku[$sku]) {
-                    $message = sprintf('%s: the discounted price %s is below its MAP of %s.', $label, number_format($discounted, 2), number_format($mapBySku[$sku], 2));
+            $map = $mapByVariant[$variant['variant_id']]['map_price'] ?? null;
+            if ($map !== null) {
+                if (round($discounted, 2) < $map) {
+                    $message = sprintf('%s: the discounted price %s is below its MAP of %s.', $label, number_format($discounted, 2), number_format($map, 2));
                     if ($enforceMap) {
                         $errors[] = $message;
                     } else {
                         $warnings[] = $message;
                     }
                 }
-            } elseif ($sku && $type !== FunnelItem::NONE) {
-                $message = "{$label}: no MAP price on file for SKU {$sku}.";
+            } elseif ($type !== FunnelItem::NONE) {
+                $message = $sku
+                    ? "{$label}: no MAP price on file for SKU {$sku}."
+                    : "{$label}: no MAP price on file for this variant (it has no SKU).";
                 if ($requireAllMap) {
                     $errors[] = $message;
                 } else {
@@ -96,11 +110,15 @@ class FunnelService
             }
 
             // The storefront widget loads offer products from the Online Store; unpublished ones hide the offer.
-            if (is_array($variant['channels'] ?? null) && ! in_array(BundleCatalogService::ONLINE_STORE, $variant['channels'], true)) {
+            // Draft products are not on any channel yet, so only active and unlisted ones need the Online Store.
+            $status = $variant['product_status'];
+            if ($status !== self::STATUS_DRAFT && is_array($variant['channels'] ?? null) && ! in_array(BundleCatalogService::ONLINE_STORE, $variant['channels'], true)) {
                 $errors[] = "{$label} isn't published on the Online Store sales channel, so customers can't see or buy it and the offer stays hidden. Publish it in Shopify (product → Sales channels) or pick another product.";
             }
-            if ($variant['product_status'] !== 'ACTIVE') {
-                $warnings[] = "{$label} is {$variant['product_status']} in Shopify.";
+            if ($status === self::STATUS_DRAFT) {
+                $warnings[] = "{$label} is a draft product in Shopify. Customers can't buy it until it is made active or unlisted, so this offer stays hidden or unavailable until then.";
+            } elseif (! in_array($status, [self::STATUS_ACTIVE, self::STATUS_UNLISTED], true)) {
+                $warnings[] = "{$label} is {$status} in Shopify.";
             }
             if ($variant['inventory_tracked'] && (int) $variant['inventory_quantity'] < $quantity) {
                 $warnings[] = ($variant['continue_selling'] ?? false)
@@ -109,22 +127,22 @@ class FunnelService
             }
 
             $items[] = [
-                'product_id'     => $variant['product_id'],
-                'variant_id'     => $variant['variant_id'],
-                'product_title'  => $variant['product_title'],
-                'variant_title'  => $variant['variant_title'],
-                'handle'         => $variant['product_handle'],
-                'sku'            => $sku,
-                'image_url'      => $variant['image_url'],
-                'price'          => $price,
-                'quantity'       => $quantity,
-                'max_quantity'   => $maxQuantity,
-                'discount_type'  => $type,
+                'product_id' => $variant['product_id'],
+                'variant_id' => $variant['variant_id'],
+                'product_title' => $variant['product_title'],
+                'variant_title' => $variant['variant_title'],
+                'handle' => $variant['product_handle'],
+                'sku' => $sku,
+                'image_url' => $variant['image_url'],
+                'price' => $price,
+                'quantity' => $quantity,
+                'max_quantity' => $maxQuantity,
+                'discount_type' => $type,
                 'discount_value' => $type === FunnelItem::NONE ? 0 : $value,
-                'position'       => $position,
-                'discounted'     => $discounted,
+                'position' => $position,
+                'discounted' => $discounted,
                 'discounted_line' => FunnelItem::discountedLine($price, $type, $type === FunnelItem::NONE ? 0 : $value, max(1, $quantity)),
-                'stock'          => $variant['inventory_tracked'] ? (int) $variant['inventory_quantity'] : null,
+                'stock' => $variant['inventory_tracked'] ? (int) $variant['inventory_quantity'] : null,
             ];
         }
 
@@ -164,13 +182,13 @@ class FunnelService
         $discountedTotal = round(array_sum(array_column($items, 'discounted_line')), 2);
 
         return [
-            'items'    => $items,
-            'errors'   => array_values(array_unique($errors)),
+            'items' => $items,
+            'errors' => array_values(array_unique($errors)),
             'warnings' => array_values(array_unique($warnings)),
-            'totals'   => [
-                'total'       => $total,
-                'discounted'  => $discountedTotal,
-                'savings'     => round($total - $discountedTotal, 2),
+            'totals' => [
+                'total' => $total,
+                'discounted' => $discountedTotal,
+                'savings' => round($total - $discountedTotal, 2),
                 'savings_pct' => $total > 0 ? round(($total - $discountedTotal) / $total * 100, 1) : 0,
                 // Complete bundles the tracked stock allows: MIN(stock / bundle quantity); null when nothing is tracked
                 'bundle_stock' => $this->bundleStock($items),
@@ -193,13 +211,13 @@ class FunnelService
     {
         return DB::transaction(function () use ($funnel, $data, $prepared) {
             $attributes = [
-                'name'         => $data['name'],
-                'trigger'      => FunnelDefaults::merge('trigger', $data['trigger'] ?? []),
-                'placements'   => FunnelDefaults::merge('placements', $data['placements'] ?? []),
-                'settings'     => FunnelDefaults::merge('settings', $data['settings'] ?? []),
-                'design'       => FunnelDefaults::merge('design', $data['design'] ?? []),
+                'name' => $data['name'],
+                'trigger' => FunnelDefaults::merge('trigger', $data['trigger'] ?? []),
+                'placements' => FunnelDefaults::merge('placements', $data['placements'] ?? []),
+                'settings' => FunnelDefaults::merge('settings', $data['settings'] ?? []),
+                'design' => FunnelDefaults::merge('design', $data['design'] ?? []),
                 'translations' => FunnelDefaults::merge('translations', $data['translations'] ?? []),
-                'sync_status'  => 'pending',
+                'sync_status' => 'pending',
                 'needs_review' => false,
                 'review_reason' => null,
             ];
@@ -212,7 +230,7 @@ class FunnelService
             } else {
                 $funnel = Funnel::create($attributes + [
                     'shop_domain' => app(ShopifyBundleCredentials::class)->shopDomain(),
-                    'status'      => $data['status'] ?? Funnel::INACTIVE,
+                    'status' => $data['status'] ?? Funnel::INACTIVE,
                 ]);
             }
 
@@ -227,13 +245,120 @@ class FunnelService
     }
 
     /**
+     * Save one wizard step of a draft funnel (ADR 0030). Shape-only: nothing has to be complete.
+     * Sections present in $data replace the stored ones, absent sections are untouched. Items are
+     * resolved through Shopify so their snapshots are always complete; Shopify is not called otherwise,
+     * and nothing is synced to Shopify.
+     *
+     * @param  array  $data  validated, partial: name, items, trigger, placements, settings, design, translations, draft_step
+     *
+     * @throws ValidationException when an offer product no longer exists in Shopify
+     */
+    public function saveDraft(?Funnel $funnel, array $data): Funnel
+    {
+        $items = array_key_exists('items', $data) ? $this->draftItems((array) $data['items']) : null;
+
+        return DB::transaction(function () use ($funnel, $data, $items) {
+            $attributes = [];
+            foreach (['trigger', 'placements', 'settings', 'design', 'translations'] as $section) {
+                if (array_key_exists($section, $data)) {
+                    $attributes[$section] = FunnelDefaults::merge($section, $data[$section]);
+                }
+            }
+
+            $name = trim((string) ($data['name'] ?? ''));
+            if ($funnel === null || $name !== '') {
+                $attributes['name'] = $name !== '' ? $name : self::UNTITLED_DRAFT;
+            }
+
+            // The furthest step reached; it never goes back.
+            $step = max((int) ($funnel?->draft_step ?? 0), (int) ($data['draft_step'] ?? 0));
+            if ($step > 0) {
+                $attributes['draft_step'] = $step;
+            } elseif ($funnel === null) {
+                $attributes['draft_step'] = 1;
+            }
+
+            if ($funnel) {
+                $funnel->update($attributes);
+            } else {
+                $funnel = Funnel::create($attributes + [
+                    'trigger' => FunnelDefaults::trigger(),
+                    'placements' => FunnelDefaults::placements(),
+                    'settings' => FunnelDefaults::settings(),
+                    'design' => FunnelDefaults::design(),
+                    'translations' => FunnelDefaults::translations(),
+                    'shop_domain' => app(ShopifyBundleCredentials::class)->shopDomain(),
+                    'status' => Funnel::INACTIVE,
+                    'sync_status' => 'pending',
+                ]);
+            }
+
+            if ($items !== null) {
+                $funnel->items()->delete();
+                foreach ($items as $item) {
+                    $funnel->items()->create($item);
+                }
+            }
+
+            return $funnel->load('items');
+        });
+    }
+
+    /**
+     * Resolve draft items against Shopify into complete snapshot rows.
+     *
+     * @throws ValidationException
+     */
+    protected function draftItems(array $rows): array
+    {
+        $rows = array_values($rows);
+        if (! $rows) {
+            return [];
+        }
+
+        $variants = $this->catalog->fetchVariants(array_column($rows, 'variant_id'));
+        $items = [];
+
+        foreach ($rows as $position => $row) {
+            $variant = $variants[$row['variant_id']] ?? null;
+            if (! $variant) {
+                throw ValidationException::withMessages([
+                    "items.{$position}.variant_id" => "An offer product no longer exists in Shopify ({$row['variant_id']}). Remove it and choose another.",
+                ]);
+            }
+
+            $type = $row['discount_type'] ?? FunnelItem::PERCENTAGE;
+            $maxQuantity = isset($row['max_quantity']) && $row['max_quantity'] !== '' ? (int) $row['max_quantity'] : null;
+
+            $items[] = [
+                'product_id' => $variant['product_id'],
+                'variant_id' => $variant['variant_id'],
+                'product_title' => $variant['product_title'],
+                'variant_title' => $variant['variant_title'],
+                'handle' => $variant['product_handle'],
+                'sku' => $variant['sku'],
+                'image_url' => $variant['image_url'],
+                'price' => (float) $variant['price'],
+                'quantity' => (int) ($row['quantity'] ?? 1),
+                'max_quantity' => $maxQuantity,
+                'discount_type' => $type,
+                'discount_value' => $type === FunnelItem::NONE ? 0 : (float) ($row['discount_value'] ?? 0),
+                'position' => $position,
+            ];
+        }
+
+        return $items;
+    }
+
+    /**
      * Copy a funnel (inactive, no discounts yet).
      */
     public function duplicate(Funnel $funnel): Funnel
     {
         return DB::transaction(function () use ($funnel) {
             $copy = $funnel->replicate(['discount_ids', 'last_synced_at', 'last_sync_error', 'bundle_id']);
-            $copy->name = mb_substr($funnel->name . ' (Copy)', 0, 255);
+            $copy->name = mb_substr($funnel->name.' (Copy)', 0, 255);
             $copy->status = Funnel::INACTIVE;
             $copy->sync_status = 'pending';
             $copy->discount_ids = [];

@@ -11,13 +11,13 @@
 
 use App\Http\Controllers\ShopifyApp\AnalyticsApiController;
 use App\Http\Controllers\ShopifyApp\AppApiController;
-use App\Http\Controllers\ShopifyApp\FunnelApiController;
-use App\Http\Controllers\ShopifyApp\ProxyController;
-use App\Http\Middleware\VerifyAppProxySignature;
 use App\Http\Controllers\ShopifyApp\BundleApiController;
+use App\Http\Controllers\ShopifyApp\FunnelApiController;
 use App\Http\Controllers\ShopifyApp\MapPriceApiController;
+use App\Http\Controllers\ShopifyApp\ProxyController;
 use App\Http\Controllers\ShopifyApp\ShellController;
 use App\Http\Middleware\ShopifyEmbeddedHeaders;
+use App\Http\Middleware\VerifyAppProxySignature;
 use App\Http\Middleware\VerifyShopifySessionToken;
 use Illuminate\Support\Facades\Route;
 
@@ -52,6 +52,8 @@ Route::middleware(['api', VerifyShopifySessionToken::class, 'throttle:240,1'])
         Route::get('/funnels', [FunnelApiController::class, 'index'])->name('funnels.index');
         Route::get('/funnels/defaults', [FunnelApiController::class, 'defaults'])->name('funnels.defaults');
         Route::post('/funnels', [FunnelApiController::class, 'store'])->name('funnels.store');
+        Route::post('/funnels/draft', [FunnelApiController::class, 'storeDraft'])->name('funnels.draft.store');
+        Route::put('/funnels/{funnel}/draft', [FunnelApiController::class, 'updateDraft'])->name('funnels.draft.update');
         Route::post('/funnels/preview', [FunnelApiController::class, 'preview'])->name('funnels.preview');
         Route::get('/funnels/{funnel}', [FunnelApiController::class, 'show'])->name('funnels.show');
         Route::put('/funnels/{funnel}', [FunnelApiController::class, 'update'])->name('funnels.update');
