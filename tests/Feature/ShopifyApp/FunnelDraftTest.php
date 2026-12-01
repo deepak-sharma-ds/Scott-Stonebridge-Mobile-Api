@@ -37,6 +37,14 @@ class FunnelDraftTest extends TestCase
         return Funnel::findOrFail($this->postDraft($body)->assertOk()->json('data.id'));
     }
 
+    public function test_the_defaults_for_a_new_funnel_are_marked_unpublished(): void
+    {
+        $this->getJson('/api/shopify-app/funnels/defaults', $this->sessionHeaders())
+            ->assertOk()
+            ->assertJsonPath('published', false)
+            ->assertJsonStructure(['trigger', 'placements', 'settings', 'design', 'translations']);
+    }
+
     public function test_first_next_creates_an_inactive_unpublished_draft_without_calling_shopify(): void
     {
         Http::fake();

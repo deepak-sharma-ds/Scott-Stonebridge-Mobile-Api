@@ -58,6 +58,8 @@ class FunnelApiController extends Controller
     public function defaults(): JsonResponse
     {
         return response()->json([
+            // A funnel built from these defaults is new, so it has never been published (a draft).
+            'published' => false,
             'trigger' => FunnelDefaults::trigger(),
             'placements' => FunnelDefaults::placements(),
             'settings' => FunnelDefaults::settings(),
