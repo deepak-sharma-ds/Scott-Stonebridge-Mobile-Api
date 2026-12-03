@@ -58,6 +58,24 @@ return [
     'discount_mode' => env('BUNDLE_DISCOUNT_MODE', 'function'),
     'discount_function_handle' => env('BUNDLE_DISCOUNT_FUNCTION', 'bundle-discount'),
 
+    /*
+    | Bundle funnels (ADR 0031):
+    |  - max_products:      most distinct products (Offer Products) in one funnel.
+    |  - max_items:         most variants (Offer Items) in one funnel, all products together.
+    |  - variant_selection: how new funnels show a product's variants: `dropdown` (one line per product, the
+    |    shopper picks a variant) or `separate` (one line per variant). Keep `separate` until the storefront
+    |    widget and the Discount Function builds that understand the dropdown are live. Always `separate`
+    |    when the discount mode is not `function`.
+    | Run `php artisan config:cache` and `queue:restart` after changing these.
+    */
+    'funnel' => [
+        'max_products' => (int) env('BUNDLE_FUNNEL_MAX_PRODUCTS', 20),
+        'max_items' => (int) env('BUNDLE_FUNNEL_MAX_ITEMS', 100),
+        'variant_selection' => env('BUNDLE_FUNNEL_VARIANT_SELECTION', 'separate'),
+        // The most bytes of the bundle Discount Function's config (a metafield). Shopify does not pass a larger value to the Function.
+        'function_config_max_bytes' => (int) env('BUNDLE_FUNNEL_FUNCTION_CONFIG_MAX_BYTES', 10000),
+    ],
+
     'limits' => [
         'max_components' => 30,
         'max_quantity' => 99,

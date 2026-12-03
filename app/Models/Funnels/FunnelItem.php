@@ -7,20 +7,27 @@ use Illuminate\Database\Eloquent\Model;
 class FunnelItem extends Model
 {
     public const PERCENTAGE = 'percentage';
+
     public const FIXED = 'fixed';
+
     public const NONE = 'none';
 
     protected $fillable = [
         'funnel_id', 'product_id', 'variant_id', 'product_title', 'variant_title', 'handle', 'sku',
-        'image_url', 'price', 'quantity', 'max_quantity', 'discount_type', 'discount_value', 'position',
+        'image_url', 'price', 'quantity', 'max_quantity', 'discount_type', 'discount_value', 'position', 'is_default',
+    ];
+
+    protected $attributes = [
+        'is_default' => false,
     ];
 
     protected $casts = [
-        'price'          => 'decimal:2',
+        'price' => 'decimal:2',
         'discount_value' => 'decimal:2',
-        'quantity'       => 'integer',
-        'max_quantity'   => 'integer',
-        'position'       => 'integer',
+        'quantity' => 'integer',
+        'max_quantity' => 'integer',
+        'position' => 'integer',
+        'is_default' => 'boolean',
     ];
 
     public function funnel()
@@ -46,8 +53,8 @@ class FunnelItem extends Model
     {
         return match ($type) {
             self::PERCENTAGE => round(max(0, $price * (1 - $value / 100)), 2),
-            self::FIXED      => round(max(0, $price - $value / max(1, $quantity)), 2),
-            default          => round($price, 2),
+            self::FIXED => round(max(0, $price - $value / max(1, $quantity)), 2),
+            default => round($price, 2),
         };
     }
 

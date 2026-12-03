@@ -65,6 +65,8 @@ class FunnelApiController extends Controller
             'settings' => FunnelDefaults::settings(),
             'design' => FunnelDefaults::design(),
             'translations' => FunnelDefaults::translations(),
+            // What this store can do, apart from what new funnels start with (settings.variant_selection).
+            'capabilities' => ['variant_dropdown' => FunnelDefaults::variantDropdownAvailable()],
         ]);
     }
 
@@ -109,11 +111,12 @@ class FunnelApiController extends Controller
     public function preview(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'items' => ['required', 'array', 'min:1', 'max:20'],
+            'items' => ['required', 'array', 'min:1', 'max:'.config('bundles.funnel.max_items')],
             'items.*.variant_id' => ['required', 'string'],
             'items.*.quantity' => ['required', 'integer', 'min:1'],
             'items.*.discount_type' => ['required', 'in:percentage,fixed,none'],
             'items.*.discount_value' => ['nullable', 'numeric', 'min:0'],
+            'items.*.is_default' => ['nullable', 'boolean'],
             'trigger' => ['nullable', 'array'],
             'placements' => ['nullable', 'array'],
             'settings' => ['nullable', 'array'],
@@ -125,11 +128,24 @@ class FunnelApiController extends Controller
             return $this->fail($this->message($e), 502);
         }
 
+        $variantSelection = FunnelDefaults::merge('settings', $data['settings'] ?? [])['variant_selection'];
+
         return response()->json([
             'errors' => $prepared['errors'],
             'warnings' => $prepared['warnings'],
             'totals' => $prepared['totals'],
-            'items' => array_map(fn ($i) => ['variant_id' => $i['variant_id'], 'discounted' => $i['discounted'], 'price' => $i['price']], $prepared['items']),
+            // Size of the bundle discount's config against its limit (bytes is null when none is published).
+            'function_config_bytes' => $prepared['function_config']['bytes'],
+            'function_config_max_bytes' => $prepared['function_config']['max'],
+            'items' => array_map(fn ($i) => [
+                'variant_id' => $i['variant_id'], 'discounted' => $i['discounted'], 'price' => $i['price'], 'is_default' => $i['is_default'],
+            ], $prepared['items']),
+            // Each Offer Product at its Default Offer Item: what the totals are built from.
+            'offer_products' => array_map(fn ($p) => $this->offerProductRow($p) + [
+                'price' => $p['default']['price'],
+                'discounted' => $p['default']['discounted'],
+                'discounted_line' => $p['default']['discounted_line'],
+            ], $this->funnels->offerProducts($prepared['items'], $variantSelection)),
         ]);
     }
 
@@ -258,6 +274,7 @@ class FunnelApiController extends Controller
             'items' => $funnel->items->map(fn ($i) => [
                 'variant_id' => $i->variant_id, 'quantity' => $i->quantity, 'max_quantity' => $i->max_quantity,
                 'discount_type' => $i->discount_type, 'discount_value' => (float) $i->discount_value,
+                'is_default' => $i->is_default,
             ])->all(),
             'trigger' => $funnel->trigger,
             'placements' => $funnel->placements,
@@ -277,7 +294,11 @@ class FunnelApiController extends Controller
             'needs_review' => $f->needs_review,
             'pages' => $f->pageLabels(),
             'triggers' => $this->triggerSummary($f),
-            'items_count' => $f->items->sum('quantity'),
+            // Each Offer Product counts once, at its default variant's bundle quantity (all variants in separate mode).
+            'items_count' => array_sum(array_map(
+                fn ($p) => (int) $p['default']['quantity'],
+                $this->funnels->offerProducts($f->items, $this->variantSelection($f)),
+            )),
             'conversions' => $totals['conversions'],
             'revenue' => $totals['revenue'],
             'updated_at' => $f->updated_at?->toIso8601String(),
@@ -297,12 +318,38 @@ class FunnelApiController extends Controller
             ], $this->sync->discountGroups($f));
         }
 
-        return $f->items
-            ->reject(fn ($i) => $i->discount_type === FunnelItem::NONE || (float) $i->discount_value <= 0)
-            ->countBy(fn ($i) => $this->sync->discountTitle($f, $i->discount_type, (float) $i->discount_value))
+        // One label per Offer Product, taken from its default variant.
+        return collect($this->funnels->offerProducts($f->items, $this->variantSelection($f)))
+            ->pluck('default')
+            ->reject(fn ($i) => $i['discount_type'] === FunnelItem::NONE || (float) $i['discount_value'] <= 0)
+            ->countBy(fn ($i) => $this->sync->discountTitle($f, $i['discount_type'], (float) $i['discount_value']))
             ->map(fn ($count, $title) => ['title' => $title, 'items' => $count])
             ->values()
             ->all();
+    }
+
+    protected function variantSelection(Funnel $f): string
+    {
+        return FunnelDefaults::merge('settings', $f->settings)['variant_selection'];
+    }
+
+    /**
+     * An Offer Product as the admin app needs it to draw one line with its variant choices.
+     *
+     * @param  array{product_id: string, default_variant_id: string, default: array<string, mixed>, items: array<int, array<string, mixed>>}  $product
+     * @return array{product_id: string, product_title: string, handle: ?string, image: ?string, default_variant_id: string, min_quantity: int, variants: array<int, string>}
+     */
+    protected function offerProductRow(array $product): array
+    {
+        return [
+            'product_id' => $product['product_id'],
+            'product_title' => $product['default']['product_title'],
+            'handle' => $product['default']['handle'] ?? null,
+            'image' => $product['default']['image_url'] ?? null,
+            'default_variant_id' => $product['default_variant_id'],
+            'min_quantity' => (int) min(array_column($product['items'], 'quantity')),
+            'variants' => array_column($product['items'], 'variant_id'),
+        ];
     }
 
     protected function detail(Funnel $f): array
@@ -335,7 +382,12 @@ class FunnelApiController extends Controller
                 'discount_type' => $i->discount_type,
                 'discount_value' => (float) $i->discount_value,
                 'discounted' => $i->discounted_price,
+                'is_default' => $i->is_default,
             ])->values()->all(),
+            'offer_products' => array_map(
+                fn ($p) => $this->offerProductRow($p),
+                $this->funnels->offerProducts($f->items, $this->variantSelection($f)),
+            ),
         ];
     }
 

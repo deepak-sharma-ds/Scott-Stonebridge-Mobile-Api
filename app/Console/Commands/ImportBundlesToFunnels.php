@@ -41,13 +41,15 @@ class ImportBundlesToFunnels extends Command
             if ($existing) {
                 $rows[] = [$bundle->id, $bundle->title, "already imported (funnel #{$existing->id})", ''];
                 $this->deleteOld($bundle, $bundleSync, $rows);
+
                 continue;
             }
 
             $data = $this->funnelData($bundle);
 
             if ($this->option('dry-run')) {
-                $rows[] = [$bundle->id, $bundle->title, 'would create (' . count($data['items']) . ' products, ' . $data['items'][0]['discount_value'] . '%)', $data['status']];
+                $rows[] = [$bundle->id, $bundle->title, 'would create ('.count($data['items']).' products, '.$data['items'][0]['discount_value'].'%)', $data['status']];
+
                 continue;
             }
 
@@ -59,15 +61,16 @@ class ImportBundlesToFunnels extends Command
                 }
                 $funnel = $funnels->save(null, $data, $prepared);
                 $funnel->forceFill([
-                    'bundle_id'     => $bundle->id,
-                    'needs_review'  => (bool) $prepared['errors'],
-                    'review_reason' => $prepared['errors'] ? 'Imported from a bundle: ' . implode(' ', $prepared['errors']) : null,
+                    'bundle_id' => $bundle->id,
+                    'needs_review' => (bool) $prepared['errors'],
+                    'review_reason' => $prepared['errors'] ? 'Imported from a bundle: '.implode(' ', $prepared['errors']) : null,
                 ])->saveQuietly();
 
                 $sync->sync($funnel->fresh('items'), 'import');
-                $rows[] = [$bundle->id, $bundle->title, "funnel #{$funnel->id}" . ($prepared['errors'] ? ' (needs review)' : ''), $funnel->status];
+                $rows[] = [$bundle->id, $bundle->title, "funnel #{$funnel->id}".($prepared['errors'] ? ' (needs review)' : ''), $funnel->status];
             } catch (Throwable $e) {
-                $rows[] = [$bundle->id, $bundle->title, 'FAILED: ' . $e->getMessage(), ''];
+                $rows[] = [$bundle->id, $bundle->title, 'FAILED: '.$e->getMessage(), ''];
+
                 continue;
             }
 
@@ -101,20 +104,22 @@ class ImportBundlesToFunnels extends Command
         }
 
         return [
-            'name'   => $bundle->title,
+            'name' => $bundle->title,
             'status' => $bundle->isActive() ? Funnel::ACTIVE : Funnel::INACTIVE,
-            'items'  => $bundle->components->map(fn ($c) => [
-                'variant_id'     => $c->shopify_variant_id,
-                'quantity'       => $c->quantity,
-                'discount_type'  => $pct > 0 ? FunnelItem::PERCENTAGE : FunnelItem::NONE,
+            'items' => $bundle->components->map(fn ($c) => [
+                'variant_id' => $c->shopify_variant_id,
+                'quantity' => $c->quantity,
+                'discount_type' => $pct > 0 ? FunnelItem::PERCENTAGE : FunnelItem::NONE,
                 'discount_value' => $pct,
             ])->values()->all(),
             'trigger' => ['products' => $triggerProducts->unique('id')->values()->all()],
             'placements' => [
                 'product_page' => ['enabled' => (bool) ($bundle->offer_on_product_page ?? true), 'style' => 'inpage'],
-                'cart_page'    => ['enabled' => (bool) ($bundle->offer_in_cart ?? false)],
+                'cart_page' => ['enabled' => (bool) ($bundle->offer_in_cart ?? false)],
             ],
             'translations' => $translations,
+            // Old bundles are one line per component, so they keep separate variant lines (ADR 0031).
+            'settings' => ['variant_selection' => Funnel::VARIANTS_SEPARATE],
         ];
     }
 
@@ -129,7 +134,7 @@ class ImportBundlesToFunnels extends Command
             $bundle->delete();
             $rows[] = [$bundle->id, $bundle->title, 'old bundle product deleted from Shopify', ''];
         } catch (Throwable $e) {
-            $rows[] = [$bundle->id, $bundle->title, 'could not delete old bundle product: ' . $e->getMessage(), ''];
+            $rows[] = [$bundle->id, $bundle->title, 'could not delete old bundle product: '.$e->getMessage(), ''];
         }
     }
 }

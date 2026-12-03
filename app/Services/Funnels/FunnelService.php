@@ -7,6 +7,8 @@ use App\Models\Funnels\FunnelItem;
 use App\Services\Bundles\BundleCatalogService;
 use App\Services\Bundles\MapPriceLookup;
 use App\Services\Bundles\ShopifyBundleCredentials;
+use Closure;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -40,8 +42,13 @@ class FunnelService
         $warnings = [];
         $items = [];
         $rows = array_values($data['items'] ?? []);
+        $settings = FunnelDefaults::merge('settings', $data['settings'] ?? []);
+        $dropdown = $settings['variant_selection'] === Funnel::VARIANTS_DROPDOWN;
 
         $variants = $this->catalog->fetchVariants(array_column($rows, 'variant_id'));
+        // In dropdown mode a product with several variants gets one stock warning for the product, not one per variant.
+        $variantsPerProduct = array_count_values(array_filter(array_map(fn ($row) => $variants[$row['variant_id']]['product_id'] ?? null, $rows)));
+        $productStock = [];
         // MAP: variant ID first, SKU second (ADR 0029).
         $mapByVariant = $this->mapPrices->forVariants($variants);
         $enforceMap = (bool) config('bundles.map.enforce');
@@ -120,8 +127,18 @@ class FunnelService
             } elseif (! in_array($status, [self::STATUS_ACTIVE, self::STATUS_UNLISTED], true)) {
                 $warnings[] = "{$label} is {$status} in Shopify.";
             }
-            if ($variant['inventory_tracked'] && (int) $variant['inventory_quantity'] < $quantity) {
-                $warnings[] = ($variant['continue_selling'] ?? false)
+            $short = $variant['inventory_tracked'] && (int) $variant['inventory_quantity'] < $quantity;
+            $continueSelling = (bool) ($variant['continue_selling'] ?? false);
+            if ($dropdown && ($variantsPerProduct[$variant['product_id']] ?? 0) > 1) {
+                $productStock[$variant['product_id']]['title'] = $variant['product_title'];
+                $productStock[$variant['product_id']]['variants'][] = [
+                    'label' => $label,
+                    'stock' => (int) $variant['inventory_quantity'],
+                    'short' => $short,
+                    'sold_out' => $short && ! $continueSelling,
+                ];
+            } elseif ($short) {
+                $warnings[] = $continueSelling
                     ? "{$label} has only {$variant['inventory_quantity']} in stock. \"Continue selling when out of stock\" is on, so the bundle can still be bought."
                     : "{$label} has only {$variant['inventory_quantity']} in stock and can't be sold below that (\"Continue selling when out of stock\" is off). Until it's restocked the bundle is hidden, or shown as unavailable when \"Hide out of stock\" is off.";
             }
@@ -140,16 +157,46 @@ class FunnelService
                 'discount_type' => $type,
                 'discount_value' => $type === FunnelItem::NONE ? 0 : $value,
                 'position' => $position,
+                'is_default' => (bool) ($row['is_default'] ?? false),
                 'discounted' => $discounted,
                 'discounted_line' => FunnelItem::discountedLine($price, $type, $type === FunnelItem::NONE ? 0 : $value, max(1, $quantity)),
                 'stock' => $variant['inventory_tracked'] ? (int) $variant['inventory_quantity'] : null,
             ];
         }
 
+        foreach ($productStock as $product) {
+            $stock = collect($product['variants']);
+            if ($stock->every(fn ($v) => $v['sold_out'])) {
+                $warnings[] = "Every variant of {$product['title']} is sold out (\"Continue selling when out of stock\" is off). Until one is restocked the bundle is hidden, or shown as unavailable when \"Hide out of stock\" is off.";
+            } elseif ($stock->contains('short', true)) {
+                $short = $stock->where('short', true)->map(fn ($v) => "{$v['label']}: {$v['stock']} in stock")->implode(', ');
+                $warnings[] = "Some variants of {$product['title']} are low or sold out ({$short}). Sold-out variants are left out of the dropdown, or shown as unavailable when \"Hide out of stock\" is off.";
+            }
+        }
+
+        $productIds = array_unique(array_column($items, 'product_id'));
         if (count($rows) === 0) {
             $errors[] = 'Add at least one offer product.';
-        } elseif ($items && array_sum(array_column($items, 'quantity')) < 2) {
-            $errors[] = 'A bundle must contain at least 2 items in total.';
+        } elseif ($items && count($productIds) < 2) {
+            $errors[] = 'A bundle needs at least 2 different products. Variants of the same product count once.';
+        }
+        $maxProducts = (int) config('bundles.funnel.max_products');
+        if (count($productIds) > $maxProducts) {
+            $errors[] = sprintf('A funnel can have at most %d different products (this one has %d).', $maxProducts, count($productIds));
+        }
+        $maxItems = (int) config('bundles.funnel.max_items');
+        if (count($items) > $maxItems) {
+            $errors[] = sprintf('A funnel can have at most %d variants in total (this one has %d).', $maxItems, count($items));
+        }
+        if ($dropdown && ! FunnelDefaults::variantDropdownAvailable()) {
+            $errors[] = 'Showing variants in a dropdown needs the function discount mode. Use separate lines for each variant, or switch the discount mode to function.';
+        }
+        if ($dropdown) {
+            foreach (collect($items)->groupBy('product_id') as $group) {
+                if ($group->where('is_default', true)->count() > 1) {
+                    $errors[] = "{$group->first()['product_title']}: only one variant can be the default.";
+                }
+            }
         }
         if ($items && collect($items)->every(fn ($i) => $i['discount_type'] === FunnelItem::NONE)) {
             $warnings[] = 'No product has a discount, so no discount will show at checkout.';
@@ -173,13 +220,24 @@ class FunnelService
             $errors[] = 'Choose at least one page to show the offer on (product page or cart page).';
         }
 
-        $settings = FunnelDefaults::merge('settings', $data['settings'] ?? []);
         if ($settings['starts_at'] && $settings['ends_at'] && strtotime($settings['ends_at']) <= strtotime($settings['starts_at'])) {
             $errors[] = 'The schedule end date must be after the start date.';
         }
 
-        $total = round(array_sum(array_map(fn ($i) => $i['price'] * $i['quantity'], $items)), 2);
-        $discountedTotal = round(array_sum(array_column($items, 'discounted_line')), 2);
+        $functionConfig = $this->functionConfigSize($items, $settings, (array) ($data['translations'] ?? []));
+        if ($functionConfig['bytes'] !== null && $functionConfig['bytes'] > $functionConfig['max']) {
+            $errors[] = sprintf(
+                'This funnel is too big for the bundle discount to read (about %s bytes, the limit is %s). Remove some variants or products.',
+                number_format($functionConfig['bytes']),
+                number_format($functionConfig['max']),
+            );
+        }
+
+        // Totals are what the shopper sees first: each Offer Product at its Default Offer Item.
+        $offerProducts = $this->offerProducts($items, $settings['variant_selection']);
+        $defaults = array_column($offerProducts, 'default');
+        $total = round(array_sum(array_map(fn ($i) => $i['price'] * $i['quantity'], $defaults)), 2);
+        $discountedTotal = round(array_sum(array_column($defaults, 'discounted_line')), 2);
 
         return [
             'items' => $items,
@@ -190,16 +248,117 @@ class FunnelService
                 'discounted' => $discountedTotal,
                 'savings' => round($total - $discountedTotal, 2),
                 'savings_pct' => $total > 0 ? round(($total - $discountedTotal) / $total * 100, 1) : 0,
-                // Complete bundles the tracked stock allows: MIN(stock / bundle quantity); null when nothing is tracked
-                'bundle_stock' => $this->bundleStock($items),
+                // Complete bundles the tracked stock allows; null when nothing is tracked
+                'bundle_stock' => $this->bundleStock($offerProducts),
             ],
+            'function_config' => $functionConfig,
         ];
     }
 
-    protected function bundleStock(array $items): ?int
+    /**
+     * The config the bundle Discount Function reads (a metafield on the discount). The same builder serves the
+     * size check on save and the sync, so what is checked is what is published.
+     *
+     * @param  array<string, mixed>  $settings  merged funnel settings
+     * @param  iterable<int, FunnelItem|array<string, mixed>>  $items
+     * @param  Closure(string, float): string  $message  the per-line discount label for a type and value
+     * @return array{funnel_id: int|null, single: bool, mode: string, items: array, offer_products: array}
+     */
+    public function functionConfig(?int $funnelId, array $settings, iterable $items, Closure $message): array
     {
-        $counts = array_map(fn ($i) => intdiv(max(0, $i['stock']), max(1, $i['quantity'])),
-            array_filter($items, fn ($i) => $i['stock'] !== null));
+        $rows = collect($items)->map(fn ($i) => $i instanceof Model ? $i->attributesToArray() : $i)->values()->all();
+        $line = fn (array $i) => [
+            'variant_id' => $i['variant_id'],
+            'qty' => (int) $i['quantity'],
+            'type' => $i['discount_type'],
+            'value' => (float) $i['discount_value'],
+            'message' => $i['discount_type'] === FunnelItem::NONE ? null : $message($i['discount_type'], (float) $i['discount_value']),
+        ];
+
+        return [
+            'funnel_id' => $funnelId,
+            'single' => (bool) $settings['allow_single'],
+            'mode' => $settings['variant_selection'],
+            'items' => array_map($line, $rows),
+            // The Offer Products (ADR 0031): the bundle is complete when each has one of its variants in the cart.
+            // In separate mode every variant is its own single-variant product.
+            'offer_products' => array_map(fn ($p) => [
+                'product_id' => $p['product_id'],
+                'variants' => array_map($line, $p['items']),
+            ], $this->offerProducts($rows, $settings['variant_selection'])),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $config  from functionConfig()
+     */
+    public function functionConfigJson(array $config): string
+    {
+        return json_encode($config, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+
+    /**
+     * The "BUNDLE OFFER 10% OFF" text of one line; the template is the funnel's `discount_title` text.
+     *
+     * @param  Closure(float): string  $money  formats a fixed amount
+     */
+    public static function discountLabel(string $template, string $type, float $value, Closure $money): string
+    {
+        $amount = $type === FunnelItem::PERCENTAGE
+            ? rtrim(rtrim(number_format($value, 2, '.', ''), '0'), '.').'%'
+            : $money($value);
+
+        return mb_substr(str_replace('{{DISCOUNT}}', $amount, $template), 0, 255);
+    }
+
+    /**
+     * The size of the Function config this funnel would publish, or null bytes when none is published (the native
+     * discount mode, or no line has a discount). A fixed amount is counted with a three-letter currency prefix
+     * because the shop's currency is only looked up when syncing; the sync checks the exact size again.
+     *
+     * @param  array<int, array<string, mixed>>  $items  prepared items
+     * @param  array<string, mixed>  $settings  merged funnel settings
+     * @param  array<string, mixed>  $translations
+     * @return array{bytes: int|null, max: int}
+     */
+    protected function functionConfigSize(array $items, array $settings, array $translations): array
+    {
+        $max = (int) config('bundles.funnel.function_config_max_bytes');
+        $discounted = collect($items)->contains(fn ($i) => $i['discount_type'] !== FunnelItem::NONE);
+
+        if (! $items || ! $discounted || config('bundles.discount_mode', 'function') !== 'function') {
+            return ['bytes' => null, 'max' => $max];
+        }
+
+        $template = $translations['discount_title'] ?? FunnelDefaults::translations()['discount_title'];
+        $config = $this->functionConfig(
+            99999999, // a funnel id is not known before the first save: assume a long one
+            $settings,
+            $items,
+            fn (string $type, float $value) => self::discountLabel($template, $type, $value, fn (float $amount) => 'GBP '.number_format($amount, 2, '.', '')),
+        );
+
+        return ['bytes' => strlen($this->functionConfigJson($config)), 'max' => $max];
+    }
+
+    /**
+     * MIN over Offer Products of the best (stock / bundle quantity) among their variants. A product with an
+     * untracked variant never runs out, so it does not limit the bundle.
+     *
+     * @param  array<int, array{items: array<int, array<string, mixed>>}>  $offerProducts
+     */
+    protected function bundleStock(array $offerProducts): ?int
+    {
+        $counts = [];
+        foreach ($offerProducts as $product) {
+            $perVariant = array_map(
+                fn ($i) => $i['stock'] === null ? null : intdiv(max(0, $i['stock']), max(1, $i['quantity'])),
+                $product['items'],
+            );
+            if (! in_array(null, $perVariant, true)) {
+                $counts[] = max($perVariant);
+            }
+        }
 
         return $counts ? min($counts) : null;
     }
@@ -209,6 +368,9 @@ class FunnelService
      */
     public function save(?Funnel $funnel, array $data, array $prepared): Funnel
     {
+        $variantSelection = FunnelDefaults::merge('settings', $data['settings'] ?? [])['variant_selection'];
+        $prepared['items'] = $this->arrangeItems($prepared['items'], $variantSelection);
+
         return DB::transaction(function () use ($funnel, $data, $prepared) {
             $attributes = [
                 'name' => $data['name'],
@@ -257,6 +419,13 @@ class FunnelService
     public function saveDraft(?Funnel $funnel, array $data): Funnel
     {
         $items = array_key_exists('items', $data) ? $this->draftItems((array) $data['items']) : null;
+        if ($items !== null) {
+            // A draft that sends only items keeps the funnel's stored Variant Selection.
+            $variantSelection = $data['settings']['variant_selection']
+                ?? $funnel?->settings['variant_selection']
+                ?? FunnelDefaults::variantSelection();
+            $items = $this->arrangeItems($items, $variantSelection);
+        }
 
         return DB::transaction(function () use ($funnel, $data, $items) {
             $attributes = [];
@@ -345,10 +514,84 @@ class FunnelService
                 'discount_type' => $type,
                 'discount_value' => $type === FunnelItem::NONE ? 0 : (float) ($row['discount_value'] ?? 0),
                 'position' => $position,
+                'is_default' => (bool) ($row['is_default'] ?? false),
             ];
         }
 
         return $items;
+    }
+
+    /**
+     * Order a funnel's Offer Items for storing (ADR 0031). In `dropdown` mode the variants of one product are
+     * kept together, in order of the product's first appearance, positions run on from 0, and exactly one
+     * Offer Item per product is flagged as the default (the flagged one, else the first). In `separate` mode
+     * the items are left as they are.
+     *
+     * @param  array<int, array<string, mixed>>  $items  rows with product_id, variant_id, position, is_default
+     * @return array<int, array<string, mixed>>
+     *
+     * @throws ValidationException when a product has more than one default
+     */
+    public function arrangeItems(array $items, string $variantSelection): array
+    {
+        $items = array_values($items);
+        if ($variantSelection !== Funnel::VARIANTS_DROPDOWN) {
+            return $items;
+        }
+
+        $byProduct = [];
+        foreach ($items as $index => $item) {
+            $byProduct[$item['product_id']][$index] = $item;
+        }
+
+        $arranged = [];
+        foreach ($byProduct as $rows) {
+            $flagged = array_keys(array_filter($rows, fn ($row) => ! empty($row['is_default'])));
+            if (count($flagged) > 1) {
+                throw ValidationException::withMessages([
+                    "items.{$flagged[1]}.is_default" => 'Only one variant of a product can be its default.',
+                ]);
+            }
+
+            $defaultIndex = $flagged[0] ?? array_key_first($rows);
+            foreach ($rows as $index => $row) {
+                $row['is_default'] = $index === $defaultIndex;
+                $row['position'] = count($arranged);
+                $arranged[] = $row;
+            }
+        }
+
+        return $arranged;
+    }
+
+    /**
+     * The Offer Products of a funnel's Offer Items: in `dropdown` mode one per product (variants grouped,
+     * products in order of first appearance), in `separate` mode one per variant. Each carries its items and
+     * its Default Offer Item (the flagged one, else the first).
+     *
+     * @param  iterable<int, FunnelItem|array<string, mixed>>  $items  models or rows with product_id, variant_id, is_default
+     * @return array<int, array{product_id: string, default_variant_id: string, default: array<string, mixed>, items: array<int, array<string, mixed>>}>
+     */
+    public function offerProducts(iterable $items, string $variantSelection): array
+    {
+        $rows = collect($items)
+            ->map(fn ($item) => $item instanceof FunnelItem ? $item->attributesToArray() : $item)
+            ->values();
+
+        $groups = $variantSelection === Funnel::VARIANTS_DROPDOWN
+            ? $rows->groupBy('product_id')->values()
+            : $rows->map(fn ($row) => collect([$row]));
+
+        return $groups->map(function ($group) {
+            $default = $group->firstWhere('is_default', true) ?? $group->first();
+
+            return [
+                'product_id' => $group->first()['product_id'],
+                'default_variant_id' => $default['variant_id'],
+                'default' => $default,
+                'items' => $group->values()->all(),
+            ];
+        })->values()->all();
     }
 
     /**
