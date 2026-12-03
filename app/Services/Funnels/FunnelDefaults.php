@@ -53,22 +53,36 @@ class FunnelDefaults
             'font' => 'inherit',   // inherit | system
             'image_fit' => 'contain',   // contain | cover
             'radius' => 8,
-            'primary' => '#6691CD',
-            'accept_bg' => '#6C4A9D',
+            'primary' => '#4f7cff',
+            'accept_bg' => '#4f7cff',
             'accept_text' => '#ffffff',
-            'reject_bg' => '#ffffff',
-            'reject_text' => '#555555',
-            'sale_price' => '#6C4A9D',
-            'compare_price' => '#4b4b4b',
-            'title_color' => '#4b4b4b',
-            'text_color' => '#4b4b4b',
-            'badge_bg' => '#6691CD',
+            'reject_bg' => 'transparent',
+            'reject_text' => '#cfd6f5',
+            'sale_price' => '#ffffff',
+            'compare_price' => '#e0309b',
+            'title_color' => '#ffffff',
+            'text_color' => '#ffffff',
+            'badge_bg' => 'transparent',
             'badge_text' => '#ffffff',
-            'card_bg' => '#ffffff',
-            'popup_bg' => '#ffffff',
-            'border_color' => '#e3e3e3',
-            'custom_css' => '',
+            'card_bg' => '#0a1233',
+            'popup_bg' => '#0a1233',
+            'border_color' => '#1c2a5e',
+            'custom_css' => static::scottCustomCss(),
         ];
+    }
+
+    /**
+     * The Scott theme's extra styles: gradient accept button and divider, outlined badge, flat cards, dark dropdown.
+     */
+    public static function scottCustomCss(): string
+    {
+        return implode("\n", [
+            '.zbf-accept { background: linear-gradient(90deg, #4f7cff, #e0309b); border: 0; border-radius: 6px; }',
+            '.zbf-divider span { background: linear-gradient(90deg, #4f7cff, #e0309b); padding: 0.25rem 1rem; }',
+            '.zbf-badge { background: transparent; border: 1px solid rgba(255,255,255,.35); padding: 0 .8rem; }',
+            '.zbf-card { box-shadow: none; }',
+            '.zbf-variant-select { background: #000; color: #fff; border: 1px solid #fff; border-radius: 4px; }',
+        ]);
     }
 
     public static function translations(): array
@@ -97,12 +111,21 @@ class FunnelDefaults
     }
 
     /**
+     * Whether a funnel can show a product's variants in a dropdown at all: only the function discount mode can tell a
+     * complete bundle. Separate from what new funnels start with (`variantSelection()`).
+     */
+    public static function variantDropdownAvailable(): bool
+    {
+        return config('bundles.discount_mode', 'function') === 'function';
+    }
+
+    /**
      * How a new funnel shows a product's variants. The dropdown needs the function discount mode (it has to
      * tell a complete bundle), so any other mode is always `separate`.
      */
     public static function variantSelection(): string
     {
-        if (config('bundles.discount_mode', 'function') !== 'function') {
+        if (! static::variantDropdownAvailable()) {
             return Funnel::VARIANTS_SEPARATE;
         }
 

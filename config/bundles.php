@@ -72,6 +72,8 @@ return [
         'max_products' => (int) env('BUNDLE_FUNNEL_MAX_PRODUCTS', 20),
         'max_items' => (int) env('BUNDLE_FUNNEL_MAX_ITEMS', 100),
         'variant_selection' => env('BUNDLE_FUNNEL_VARIANT_SELECTION', 'separate'),
+        // The most bytes of the bundle Discount Function's config (a metafield). Shopify does not pass a larger value to the Function.
+        'function_config_max_bytes' => (int) env('BUNDLE_FUNNEL_FUNCTION_CONFIG_MAX_BYTES', 10000),
     ],
 
     'limits' => [

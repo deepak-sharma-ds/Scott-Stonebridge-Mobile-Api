@@ -40,6 +40,9 @@ class FunnelSyncService
     {
         $this->run($funnel, $operation, function () use ($funnel) {
             $funnel->loadMissing('items');
+            if ($funnel->isActive() && config('bundles.discount_mode', 'function') === 'function') {
+                $this->assertFunctionConfigFits($funnel);
+            }
             $this->deleteDiscounts($funnel);
 
             if ($funnel->isActive()) {
@@ -88,11 +91,8 @@ class FunnelSyncService
     public function discountTitle(Funnel $funnel, string $type, float $value): string
     {
         $template = $funnel->translations['discount_title'] ?? FunnelDefaults::translations()['discount_title'];
-        $amount = $type === FunnelItem::PERCENTAGE
-            ? rtrim(rtrim(number_format($value, 2, '.', ''), '0'), '.').'%'
-            : $this->money($value);
 
-        return mb_substr(str_replace('{{DISCOUNT}}', $amount, $template), 0, 255);
+        return FunnelService::discountLabel($template, $type, $value, fn (float $amount) => $this->money($amount));
     }
 
     // ------------------------------------------------------------------
@@ -143,23 +143,14 @@ class FunnelSyncService
     protected function createFunctionDiscount(Funnel $funnel): void
     {
         $settings = FunnelDefaults::merge('settings', $funnel->settings);
-        $line = fn (array $i) => [
-            'variant_id' => $i['variant_id'],
-            'qty' => (int) $i['quantity'],
-            'type' => $i['discount_type'],
-            'value' => (float) $i['discount_value'],
-            'message' => $i['discount_type'] === FunnelItem::NONE ? null : $this->discountTitle($funnel, $i['discount_type'], (float) $i['discount_value']),
-        ];
-        $items = $funnel->items->map(fn (FunnelItem $i) => $line($i->attributesToArray()))->values()->all();
+        $config = $this->funnels->functionConfig(
+            $funnel->id,
+            $settings,
+            $funnel->items,
+            fn (string $type, float $value) => $this->discountTitle($funnel, $type, $value),
+        );
 
-        // The Offer Products (ADR 0031): the bundle is complete when each has one of its variants in the cart.
-        // In separate mode every variant is its own single-variant product.
-        $offerProducts = array_map(fn ($p) => [
-            'product_id' => $p['product_id'],
-            'variants' => array_map($line, $p['items']),
-        ], $this->funnels->offerProducts($funnel->items, $settings['variant_selection']));
-
-        $labels = array_values(array_unique(array_filter(array_column($items, 'message'))));
+        $labels = array_values(array_unique(array_filter(array_column($config['items'], 'message'))));
         if (! $labels) {
             $funnel->forceFill(['discount_ids' => []])->saveQuietly();
             $this->step('No discount (no product has a discount)');
@@ -182,13 +173,7 @@ class FunnelSyncService
                 'namespace' => self::CONFIG_NAMESPACE,
                 'key' => self::FUNCTION_CONFIG_KEY,
                 'type' => 'json',
-                'value' => json_encode([
-                    'funnel_id' => $funnel->id,
-                    'single' => (bool) $settings['allow_single'],
-                    'mode' => $settings['variant_selection'],
-                    'items' => $items,
-                    'offer_products' => $offerProducts,
-                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                'value' => $this->funnels->functionConfigJson($config),
             ]],
         ];
 
@@ -213,7 +198,32 @@ class FunnelSyncService
 
         $id = $data['discountAutomaticAppCreate']['automaticAppDiscount']['discountId'];
         $funnel->forceFill(['discount_ids' => [$id]])->saveQuietly();
-        $this->step(sprintf('Created the bundle discount (applies only to the complete bundle of %d product(s)): %s', count($offerProducts), implode(', ', $labels)));
+        $this->step(sprintf('Created the bundle discount (applies only to the complete bundle of %d product(s)): %s', count($config['offer_products']), implode(', ', $labels)));
+    }
+
+    /**
+     * Shopify does not pass a Function config over the size limit to the Function, so a bundle discount with one
+     * would silently never apply. Refuse before anything is deleted or created, so a live discount is kept.
+     */
+    protected function assertFunctionConfigFits(Funnel $funnel): void
+    {
+        $settings = FunnelDefaults::merge('settings', $funnel->settings);
+        $config = $this->funnels->functionConfig(
+            $funnel->id,
+            $settings,
+            $funnel->items,
+            fn (string $type, float $value) => $this->discountTitle($funnel, $type, $value),
+        );
+        $max = (int) config('bundles.funnel.function_config_max_bytes');
+        $bytes = strlen($this->funnels->functionConfigJson($config));
+
+        if ($bytes > $max && array_filter(array_column($config['items'], 'message'))) {
+            throw new ShopifyApiException(sprintf(
+                'The bundle discount config is %s bytes, over the %s byte limit the Shopify Function can read. Remove some variants or products from this funnel.',
+                number_format($bytes),
+                number_format($max),
+            ));
+        }
     }
 
     protected function createDiscount(Funnel $funnel, array $input): string

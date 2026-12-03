@@ -7,6 +7,8 @@ use App\Models\Funnels\FunnelItem;
 use App\Services\Bundles\BundleCatalogService;
 use App\Services\Bundles\MapPriceLookup;
 use App\Services\Bundles\ShopifyBundleCredentials;
+use Closure;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -186,7 +188,7 @@ class FunnelService
         if (count($items) > $maxItems) {
             $errors[] = sprintf('A funnel can have at most %d variants in total (this one has %d).', $maxItems, count($items));
         }
-        if ($dropdown && config('bundles.discount_mode', 'function') !== 'function') {
+        if ($dropdown && ! FunnelDefaults::variantDropdownAvailable()) {
             $errors[] = 'Showing variants in a dropdown needs the function discount mode. Use separate lines for each variant, or switch the discount mode to function.';
         }
         if ($dropdown) {
@@ -222,6 +224,15 @@ class FunnelService
             $errors[] = 'The schedule end date must be after the start date.';
         }
 
+        $functionConfig = $this->functionConfigSize($items, $settings, (array) ($data['translations'] ?? []));
+        if ($functionConfig['bytes'] !== null && $functionConfig['bytes'] > $functionConfig['max']) {
+            $errors[] = sprintf(
+                'This funnel is too big for the bundle discount to read (about %s bytes, the limit is %s). Remove some variants or products.',
+                number_format($functionConfig['bytes']),
+                number_format($functionConfig['max']),
+            );
+        }
+
         // Totals are what the shopper sees first: each Offer Product at its Default Offer Item.
         $offerProducts = $this->offerProducts($items, $settings['variant_selection']);
         $defaults = array_column($offerProducts, 'default');
@@ -240,7 +251,94 @@ class FunnelService
                 // Complete bundles the tracked stock allows; null when nothing is tracked
                 'bundle_stock' => $this->bundleStock($offerProducts),
             ],
+            'function_config' => $functionConfig,
         ];
+    }
+
+    /**
+     * The config the bundle Discount Function reads (a metafield on the discount). The same builder serves the
+     * size check on save and the sync, so what is checked is what is published.
+     *
+     * @param  array<string, mixed>  $settings  merged funnel settings
+     * @param  iterable<int, FunnelItem|array<string, mixed>>  $items
+     * @param  Closure(string, float): string  $message  the per-line discount label for a type and value
+     * @return array{funnel_id: int|null, single: bool, mode: string, items: array, offer_products: array}
+     */
+    public function functionConfig(?int $funnelId, array $settings, iterable $items, Closure $message): array
+    {
+        $rows = collect($items)->map(fn ($i) => $i instanceof Model ? $i->attributesToArray() : $i)->values()->all();
+        $line = fn (array $i) => [
+            'variant_id' => $i['variant_id'],
+            'qty' => (int) $i['quantity'],
+            'type' => $i['discount_type'],
+            'value' => (float) $i['discount_value'],
+            'message' => $i['discount_type'] === FunnelItem::NONE ? null : $message($i['discount_type'], (float) $i['discount_value']),
+        ];
+
+        return [
+            'funnel_id' => $funnelId,
+            'single' => (bool) $settings['allow_single'],
+            'mode' => $settings['variant_selection'],
+            'items' => array_map($line, $rows),
+            // The Offer Products (ADR 0031): the bundle is complete when each has one of its variants in the cart.
+            // In separate mode every variant is its own single-variant product.
+            'offer_products' => array_map(fn ($p) => [
+                'product_id' => $p['product_id'],
+                'variants' => array_map($line, $p['items']),
+            ], $this->offerProducts($rows, $settings['variant_selection'])),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $config  from functionConfig()
+     */
+    public function functionConfigJson(array $config): string
+    {
+        return json_encode($config, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+
+    /**
+     * The "BUNDLE OFFER 10% OFF" text of one line; the template is the funnel's `discount_title` text.
+     *
+     * @param  Closure(float): string  $money  formats a fixed amount
+     */
+    public static function discountLabel(string $template, string $type, float $value, Closure $money): string
+    {
+        $amount = $type === FunnelItem::PERCENTAGE
+            ? rtrim(rtrim(number_format($value, 2, '.', ''), '0'), '.').'%'
+            : $money($value);
+
+        return mb_substr(str_replace('{{DISCOUNT}}', $amount, $template), 0, 255);
+    }
+
+    /**
+     * The size of the Function config this funnel would publish, or null bytes when none is published (the native
+     * discount mode, or no line has a discount). A fixed amount is counted with a three-letter currency prefix
+     * because the shop's currency is only looked up when syncing; the sync checks the exact size again.
+     *
+     * @param  array<int, array<string, mixed>>  $items  prepared items
+     * @param  array<string, mixed>  $settings  merged funnel settings
+     * @param  array<string, mixed>  $translations
+     * @return array{bytes: int|null, max: int}
+     */
+    protected function functionConfigSize(array $items, array $settings, array $translations): array
+    {
+        $max = (int) config('bundles.funnel.function_config_max_bytes');
+        $discounted = collect($items)->contains(fn ($i) => $i['discount_type'] !== FunnelItem::NONE);
+
+        if (! $items || ! $discounted || config('bundles.discount_mode', 'function') !== 'function') {
+            return ['bytes' => null, 'max' => $max];
+        }
+
+        $template = $translations['discount_title'] ?? FunnelDefaults::translations()['discount_title'];
+        $config = $this->functionConfig(
+            99999999, // a funnel id is not known before the first save: assume a long one
+            $settings,
+            $items,
+            fn (string $type, float $value) => self::discountLabel($template, $type, $value, fn (float $amount) => 'GBP '.number_format($amount, 2, '.', '')),
+        );
+
+        return ['bytes' => strlen($this->functionConfigJson($config)), 'max' => $max];
     }
 
     /**

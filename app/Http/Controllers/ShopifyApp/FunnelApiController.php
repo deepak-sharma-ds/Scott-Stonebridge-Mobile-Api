@@ -65,6 +65,8 @@ class FunnelApiController extends Controller
             'settings' => FunnelDefaults::settings(),
             'design' => FunnelDefaults::design(),
             'translations' => FunnelDefaults::translations(),
+            // What this store can do, apart from what new funnels start with (settings.variant_selection).
+            'capabilities' => ['variant_dropdown' => FunnelDefaults::variantDropdownAvailable()],
         ]);
     }
 
@@ -132,6 +134,9 @@ class FunnelApiController extends Controller
             'errors' => $prepared['errors'],
             'warnings' => $prepared['warnings'],
             'totals' => $prepared['totals'],
+            // Size of the bundle discount's config against its limit (bytes is null when none is published).
+            'function_config_bytes' => $prepared['function_config']['bytes'],
+            'function_config_max_bytes' => $prepared['function_config']['max'],
             'items' => array_map(fn ($i) => [
                 'variant_id' => $i['variant_id'], 'discounted' => $i['discounted'], 'price' => $i['price'], 'is_default' => $i['is_default'],
             ], $prepared['items']),
