@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\ShopifyApp;
 
+use App\Console\Commands\ApplyScottDesign;
 use App\Http\Requests\ShopifyApp\FunnelRequest;
 use App\Models\Funnels\Funnel;
 use App\Services\Bundles\ShopifyApiException;
@@ -57,22 +58,24 @@ class ApplyScottDesignTest extends TestCase
     {
         $design = FunnelDefaults::design();
 
-        $this->assertSame('#0a1233', $design['card_bg']);
-        $this->assertSame('#0a1233', $design['popup_bg']);
+        $this->assertSame('#0c1b3f', $design['card_bg']);
+        $this->assertSame('#0c1b3f', $design['popup_bg']);
         $this->assertSame('#1c2a5e', $design['border_color']);
         $this->assertSame('#4f7cff', $design['primary']);
         $this->assertSame('#4f7cff', $design['accept_bg']);
         $this->assertSame('transparent', $design['reject_bg']);
         $this->assertSame('#cfd6f5', $design['reject_text']);
         $this->assertSame('#ffffff', $design['sale_price']);
-        $this->assertSame('#e0309b', $design['compare_price']);
-        $this->assertSame('#ffffff', $design['title_color']);
+        $this->assertSame('#fe38db', $design['compare_price']);
+        $this->assertSame('#c7ccd8', $design['title_color']);
         $this->assertSame('#ffffff', $design['text_color']);
         $this->assertSame('transparent', $design['badge_bg']);
         $this->assertSame(8, $design['radius']);
         $this->assertSame('inherit', $design['font']);
         $this->assertSame('contain', $design['image_fit']);
-        $this->assertStringContainsString('.zbf-accept { background: linear-gradient(90deg, #4f7cff, #e0309b);', $design['custom_css']);
+        $this->assertStringContainsString('.zbf-accept { background: linear-gradient(90deg, #4a7ff4 0%, #aa57e7 50%, #e2197d 100%);', $design['custom_css']);
+        $this->assertStringContainsString('.zbf-divider span {', $design['custom_css']);
+        $this->assertStringContainsString('border-radius: 999px', $design['custom_css']);
         $this->assertStringContainsString('.zbf-variant-select', $design['custom_css']);
     }
 
@@ -118,6 +121,21 @@ class ApplyScottDesignTest extends TestCase
         $this->assertSame(FunnelDefaults::design(), $this->stored($funnel));
     }
 
+    public function test_a_funnel_moved_to_the_first_scott_design_is_moved_again(): void
+    {
+        $this->expectPublishes(0);
+        $first = $this->makeFunnel(ApplyScottDesign::SCOTT_V1_DESIGN);
+        $reformatted = $this->makeFunnel(['custom_css' => str_replace("\n", "\r\n  ", ApplyScottDesign::SCOTT_V1_DESIGN['custom_css'])] + ApplyScottDesign::SCOTT_V1_DESIGN);
+        $edited = $this->makeFunnel(['compare_price' => '#123456'] + ApplyScottDesign::SCOTT_V1_DESIGN);
+
+        $this->artisan('funnels:apply-scott-design --apply')->assertSuccessful();
+
+        $this->assertSame(FunnelDefaults::design(), $this->stored($first));
+        $this->assertSame(FunnelDefaults::design(), $this->stored($reformatted));
+        $this->assertSame('#123456', $this->stored($edited)['compare_price']);
+        $this->assertSame('#0a1233', $this->stored($edited)['card_bg']);
+    }
+
     public function test_a_funnel_with_one_changed_colour_is_skipped_and_keeps_every_value(): void
     {
         $this->expectPublishes(0);
@@ -153,7 +171,7 @@ class ApplyScottDesignTest extends TestCase
         $design = $this->stored($funnel);
         $this->assertSame('system', $design['font']);
         $this->assertSame('cover', $design['image_fit']);
-        $this->assertSame('#0a1233', $design['card_bg']);
+        $this->assertSame('#0c1b3f', $design['card_bg']);
     }
 
     public function test_a_customised_funnel_keeps_working_after_the_default_changes_for_it_to_read(): void

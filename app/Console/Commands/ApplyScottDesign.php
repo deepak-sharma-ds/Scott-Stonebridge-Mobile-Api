@@ -45,6 +45,35 @@ class ApplyScottDesign extends Command
         'custom_css' => '',
     ];
 
+    /**
+     * The first Scott design (shipped by ticket 08 before it was matched to the storefront). Funnels already moved
+     * to it and never touched since are moved again to the current default.
+     */
+    public const SCOTT_V1_DESIGN = [
+        'font' => 'inherit',
+        'image_fit' => 'contain',
+        'radius' => 8,
+        'primary' => '#4f7cff',
+        'accept_bg' => '#4f7cff',
+        'accept_text' => '#ffffff',
+        'reject_bg' => 'transparent',
+        'reject_text' => '#cfd6f5',
+        'sale_price' => '#ffffff',
+        'compare_price' => '#e0309b',
+        'title_color' => '#ffffff',
+        'text_color' => '#ffffff',
+        'badge_bg' => 'transparent',
+        'badge_text' => '#ffffff',
+        'card_bg' => '#0a1233',
+        'popup_bg' => '#0a1233',
+        'border_color' => '#1c2a5e',
+        'custom_css' => ".zbf-accept { background: linear-gradient(90deg, #4f7cff, #e0309b); border: 0; border-radius: 6px; }\n"
+            .".zbf-divider span { background: linear-gradient(90deg, #4f7cff, #e0309b); padding: 0.25rem 1rem; }\n"
+            .".zbf-badge { background: transparent; border: 1px solid rgba(255,255,255,.35); padding: 0 .8rem; }\n"
+            .".zbf-card { box-shadow: none; }\n"
+            .'.zbf-variant-select { background: #000; color: #fff; border: 1px solid #fff; border-radius: 4px; }',
+    ];
+
     /** Kept as the funnel has them: they are not part of the colour theme. */
     protected const KEPT = ['font', 'image_fit'];
 
@@ -139,15 +168,31 @@ class ApplyScottDesign extends Command
      */
     protected function isOldDefault(array $design): bool
     {
-        foreach (self::OLD_DESIGN as $key => $old) {
+        foreach ([self::OLD_DESIGN, self::SCOTT_V1_DESIGN] as $baseline) {
+            if ($this->matches($design, $baseline)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, mixed>  $design
+     * @param  array<string, mixed>  $baseline
+     */
+    protected function matches(array $design, array $baseline): bool
+    {
+        foreach ($baseline as $key => $expected) {
             if (in_array($key, self::KEPT, true)) {
                 continue;
             }
 
             $same = match ($key) {
-                'radius' => (int) $design[$key] === $old,
-                'custom_css' => trim((string) $design[$key]) === '',
-                default => strtolower((string) $design[$key]) === strtolower($old),
+                'radius' => (int) $design[$key] === $expected,
+                // Whitespace between rules does not make the CSS "customised".
+                'custom_css' => preg_replace('/\s+/', ' ', trim((string) $design[$key])) === preg_replace('/\s+/', ' ', $expected),
+                default => strtolower((string) $design[$key]) === strtolower($expected),
             };
 
             if (! $same) {

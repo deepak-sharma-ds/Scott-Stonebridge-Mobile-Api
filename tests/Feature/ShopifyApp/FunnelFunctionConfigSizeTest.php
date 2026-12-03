@@ -22,7 +22,8 @@ class FunnelFunctionConfigSizeTest extends TestCase
         parent::setUp();
 
         $this->configureBundleApp();
-        config(['bundles.discount_mode' => 'function']);
+        // Fixed here so a limit set in a developer's .env does not change the tests.
+        config(['bundles.discount_mode' => 'function', 'bundles.funnel.function_config_max_bytes' => 10000]);
 
         // Product 1 has variants 11 (S), 12 (M), 13 (L); product 2 has variant 21.
         $byId = collect([
@@ -92,9 +93,10 @@ class FunnelFunctionConfigSizeTest extends TestCase
         return $funnel;
     }
 
-    public function test_the_default_limit_is_ten_thousand_bytes(): void
+    public function test_the_shipped_default_limit_is_ten_thousand_bytes(): void
     {
-        $this->assertSame(10000, config('bundles.funnel.function_config_max_bytes'));
+        $this->assertStringContainsString('BUNDLE_FUNNEL_FUNCTION_CONFIG_MAX_BYTES=10000', file_get_contents(base_path('.env.example')));
+        $this->assertStringContainsString("env('BUNDLE_FUNNEL_FUNCTION_CONFIG_MAX_BYTES', 10000)", file_get_contents(config_path('bundles.php')));
     }
 
     public function test_a_funnel_under_the_limit_saves(): void

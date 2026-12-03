@@ -59,13 +59,13 @@ class FunnelDefaults
             'reject_bg' => 'transparent',
             'reject_text' => '#cfd6f5',
             'sale_price' => '#ffffff',
-            'compare_price' => '#e0309b',
-            'title_color' => '#ffffff',
+            'compare_price' => '#fe38db',
+            'title_color' => '#c7ccd8',
             'text_color' => '#ffffff',
             'badge_bg' => 'transparent',
             'badge_text' => '#ffffff',
-            'card_bg' => '#0a1233',
-            'popup_bg' => '#0a1233',
+            'card_bg' => '#0c1b3f',
+            'popup_bg' => '#0c1b3f',
             'border_color' => '#1c2a5e',
             'custom_css' => static::scottCustomCss(),
         ];
@@ -76,10 +76,12 @@ class FunnelDefaults
      */
     public static function scottCustomCss(): string
     {
+        $gradient = 'linear-gradient(90deg, #4a7ff4 0%, #aa57e7 50%, #e2197d 100%)';
+
         return implode("\n", [
-            '.zbf-accept { background: linear-gradient(90deg, #4f7cff, #e0309b); border: 0; border-radius: 6px; }',
-            '.zbf-divider span { background: linear-gradient(90deg, #4f7cff, #e0309b); padding: 0.25rem 1rem; }',
-            '.zbf-badge { background: transparent; border: 1px solid rgba(255,255,255,.35); padding: 0 .8rem; }',
+            ".zbf-accept { background: {$gradient}; border: 0; border-radius: 8px; }",
+            ".zbf-divider span { background: {$gradient}; padding: 0.25rem 1rem; border-radius: 999px; }",
+            '.zbf-badge { background: transparent; border: 1px solid rgba(255,255,255,.2); border-radius: 999px; padding: 0 .8rem; }',
             '.zbf-card { box-shadow: none; }',
             '.zbf-variant-select { background: #000; color: #fff; border: 1px solid #fff; border-radius: 4px; }',
         ]);
