@@ -24,14 +24,14 @@ use Throwable;
 class FunnelSyncService
 {
     public const CONFIG_NAMESPACE = 'zymox_funnels';
+
     public const CONFIG_KEY = 'config';
+
     public const FUNCTION_CONFIG_KEY = 'function-config';
 
     protected array $steps = [];
 
-    public function __construct(protected ShopifyAdminClient $client)
-    {
-    }
+    public function __construct(protected ShopifyAdminClient $client, protected FunnelService $funnels) {}
 
     /**
      * Recreate the funnel's discounts and republish the storefront config.
@@ -75,9 +75,9 @@ class FunnelSyncService
 
         return $funnel->items
             ->reject(fn ($i) => $i->discount_type === FunnelItem::NONE || (float) $i->discount_value <= 0)
-            ->groupBy(fn ($i) => $i->discount_type . ':' . number_format($perUnit($i), 2, '.', ''))
+            ->groupBy(fn ($i) => $i->discount_type.':'.number_format($perUnit($i), 2, '.', ''))
             ->map(fn ($items) => [
-                'type'  => $items->first()->discount_type,
+                'type' => $items->first()->discount_type,
                 'value' => $perUnit($items->first()),
                 'items' => $items->values()->all(),
             ])
@@ -89,7 +89,7 @@ class FunnelSyncService
     {
         $template = $funnel->translations['discount_title'] ?? FunnelDefaults::translations()['discount_title'];
         $amount = $type === FunnelItem::PERCENTAGE
-            ? rtrim(rtrim(number_format($value, 2, '.', ''), '0'), '.') . '%'
+            ? rtrim(rtrim(number_format($value, 2, '.', ''), '0'), '.').'%'
             : $this->money($value);
 
         return mb_substr(str_replace('{{DISCOUNT}}', $amount, $template), 0, 255);
@@ -115,12 +115,12 @@ class FunnelSyncService
                 : ['discountAmount' => ['amount' => number_format($group['value'], 2, '.', ''), 'appliesOnEachItem' => true]];
 
             $input = [
-                'title'       => $this->discountTitle($funnel, $group['type'], $group['value']),
-                'startsAt'    => $settings['starts_at'] ?: now()->toIso8601String(),
-                'endsAt'      => $settings['ends_at'] ?: null,
+                'title' => $this->discountTitle($funnel, $group['type'], $group['value']),
+                'startsAt' => $settings['starts_at'] ?: now()->toIso8601String(),
+                'endsAt' => $settings['ends_at'] ?: null,
                 'combinesWith' => [
-                    'productDiscounts'  => true,
-                    'orderDiscounts'    => (bool) $settings['combine_with_order_discounts'],
+                    'productDiscounts' => true,
+                    'orderDiscounts' => (bool) $settings['combine_with_order_discounts'],
                     'shippingDiscounts' => (bool) $settings['combine_with_shipping_discounts'],
                 ],
                 'minimumRequirement' => ['quantity' => ['greaterThanOrEqualToQuantity' => (string) max(1, $minQuantity)]],
@@ -134,7 +134,7 @@ class FunnelSyncService
         }
 
         $funnel->forceFill(['discount_ids' => $ids])->saveQuietly();
-        $this->step(count($ids) ? 'Created ' . count($ids) . ' automatic discount(s): ' . implode(', ', array_map(fn ($g) => $this->discountTitle($funnel, $g['type'], $g['value']), $this->discountGroups($funnel))) : 'No discount (no product has a discount)');
+        $this->step(count($ids) ? 'Created '.count($ids).' automatic discount(s): '.implode(', ', array_map(fn ($g) => $this->discountTitle($funnel, $g['type'], $g['value']), $this->discountGroups($funnel))) : 'No discount (no product has a discount)');
     }
 
     /**
@@ -143,13 +143,21 @@ class FunnelSyncService
     protected function createFunctionDiscount(Funnel $funnel): void
     {
         $settings = FunnelDefaults::merge('settings', $funnel->settings);
-        $items = $funnel->items->map(fn (FunnelItem $i) => [
-            'variant_id' => $i->variant_id,
-            'qty'        => (int) $i->quantity,
-            'type'       => $i->discount_type,
-            'value'      => (float) $i->discount_value,
-            'message'    => $i->discount_type === FunnelItem::NONE ? null : $this->discountTitle($funnel, $i->discount_type, (float) $i->discount_value),
-        ])->values()->all();
+        $line = fn (array $i) => [
+            'variant_id' => $i['variant_id'],
+            'qty' => (int) $i['quantity'],
+            'type' => $i['discount_type'],
+            'value' => (float) $i['discount_value'],
+            'message' => $i['discount_type'] === FunnelItem::NONE ? null : $this->discountTitle($funnel, $i['discount_type'], (float) $i['discount_value']),
+        ];
+        $items = $funnel->items->map(fn (FunnelItem $i) => $line($i->attributesToArray()))->values()->all();
+
+        // The Offer Products (ADR 0031): the bundle is complete when each has one of its variants in the cart.
+        // In separate mode every variant is its own single-variant product.
+        $offerProducts = array_map(fn ($p) => [
+            'product_id' => $p['product_id'],
+            'variants' => array_map($line, $p['items']),
+        ], $this->funnels->offerProducts($funnel->items, $settings['variant_selection']));
 
         $labels = array_values(array_unique(array_filter(array_column($items, 'message'))));
         if (! $labels) {
@@ -160,24 +168,26 @@ class FunnelSyncService
         }
 
         $input = [
-            'title'           => mb_substr('Scott bundle: ' . $funnel->name, 0, 255),
-            'functionHandle'  => config('bundles.discount_function_handle', 'bundle-discount'),
+            'title' => mb_substr('Scott bundle: '.$funnel->name, 0, 255),
+            'functionHandle' => config('bundles.discount_function_handle', 'bundle-discount'),
             'discountClasses' => ['PRODUCT'],
-            'startsAt'        => $settings['starts_at'] ?: now()->toIso8601String(),
-            'endsAt'          => $settings['ends_at'] ?: null,
-            'combinesWith'    => [
-                'productDiscounts'  => true,
-                'orderDiscounts'    => (bool) $settings['combine_with_order_discounts'],
+            'startsAt' => $settings['starts_at'] ?: now()->toIso8601String(),
+            'endsAt' => $settings['ends_at'] ?: null,
+            'combinesWith' => [
+                'productDiscounts' => true,
+                'orderDiscounts' => (bool) $settings['combine_with_order_discounts'],
                 'shippingDiscounts' => (bool) $settings['combine_with_shipping_discounts'],
             ],
             'metafields' => [[
                 'namespace' => self::CONFIG_NAMESPACE,
-                'key'       => self::FUNCTION_CONFIG_KEY,
-                'type'      => 'json',
-                'value'     => json_encode([
+                'key' => self::FUNCTION_CONFIG_KEY,
+                'type' => 'json',
+                'value' => json_encode([
                     'funnel_id' => $funnel->id,
-                    'single'    => (bool) $settings['allow_single'],
-                    'items'     => $items,
+                    'single' => (bool) $settings['allow_single'],
+                    'mode' => $settings['variant_selection'],
+                    'items' => $items,
+                    'offer_products' => $offerProducts,
                 ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
             ]],
         ];
@@ -198,12 +208,12 @@ class FunnelSyncService
             if (str_contains($lower, 'function') || str_contains($lower, 'plus')) {
                 $message .= ' The bundle discount runs as a Shopify Function: deploy the app (npm run deploy). On a live store, custom apps need Shopify Plus to run it; otherwise set BUNDLE_DISCOUNT_MODE=native.';
             }
-            throw new ShopifyApiException('discountAutomaticAppCreate: ' . $message);
+            throw new ShopifyApiException('discountAutomaticAppCreate: '.$message);
         }
 
         $id = $data['discountAutomaticAppCreate']['automaticAppDiscount']['discountId'];
         $funnel->forceFill(['discount_ids' => [$id]])->saveQuietly();
-        $this->step('Created the bundle discount (applies only to the complete bundle): ' . implode(', ', $labels));
+        $this->step(sprintf('Created the bundle discount (applies only to the complete bundle of %d product(s)): %s', count($offerProducts), implode(', ', $labels)));
     }
 
     protected function createDiscount(Funnel $funnel, array $input): string
@@ -222,7 +232,7 @@ class FunnelSyncService
 
         // Titles are shared between funnels ("BUNDLE OFFER 10% OFF"); if Shopify wants it unique, add the funnel name.
         if ($errors && collect($errors)->contains(fn ($e) => str_contains(strtolower($e['message'] ?? ''), 'title'))) {
-            $input['title'] = mb_substr($input['title'] . ' · ' . $funnel->name, 0, 255);
+            $input['title'] = mb_substr($input['title'].' · '.$funnel->name, 0, 255);
             $data = $this->client->query($mutation, ['discount' => $input]);
             $errors = $data['discountAutomaticBasicCreate']['userErrors'] ?? [];
         }
@@ -232,7 +242,7 @@ class FunnelSyncService
             if (str_contains(strtolower($message), 'limit') || str_contains(strtolower($message), 'maximum')) {
                 $message .= ' Shopify allows about 25 active automatic discounts per store. Pause another funnel or merge discounts.';
             }
-            throw new ShopifyApiException('discountAutomaticBasicCreate: ' . $message);
+            throw new ShopifyApiException('discountAutomaticBasicCreate: '.$message);
         }
 
         return $data['discountAutomaticBasicCreate']['automaticDiscountNode']['id'];
@@ -251,13 +261,13 @@ class FunnelSyncService
             $errors = $data['discountAutomaticDelete']['userErrors'] ?? [];
             // Already gone (deleted in the Shopify admin) is fine.
             if ($errors && ! collect($errors)->contains(fn ($e) => str_contains(strtolower($e['message'] ?? ''), 'not exist') || str_contains(strtolower($e['message'] ?? ''), 'not found'))) {
-                throw new ShopifyApiException('discountAutomaticDelete: ' . collect($errors)->pluck('message')->implode('; '));
+                throw new ShopifyApiException('discountAutomaticDelete: '.collect($errors)->pluck('message')->implode('; '));
             }
         }
 
         if ($ids) {
             $funnel->forceFill(['discount_ids' => []])->saveQuietly();
-            $this->step('Removed ' . count($ids) . ' previous discount(s)');
+            $this->step('Removed '.count($ids).' previous discount(s)');
         }
     }
 
@@ -273,9 +283,9 @@ class FunnelSyncService
             ->get();
 
         $config = [
-            'v'        => 1,
+            'v' => 2,
             'currency' => $this->currency(),
-            'funnels'  => $funnels->map(fn ($f) => $this->storefrontFunnel($f))->values()->all(),
+            'funnels' => $funnels->map(fn ($f) => $this->storefrontFunnel($f))->values()->all(),
         ];
 
         $this->client->mutate('metafieldsSet', <<<'GQL'
@@ -283,14 +293,18 @@ class FunnelSyncService
                 metafieldsSet(metafields: $metafields) { metafields { id } userErrors { field message } }
             }
         GQL, ['metafields' => [[
-            'ownerId'   => $this->appInstallationId(),
+            'ownerId' => $this->appInstallationId(),
             'namespace' => self::CONFIG_NAMESPACE,
-            'key'       => self::CONFIG_KEY,
-            'type'      => 'json',
-            'value'     => json_encode($config, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+            'key' => self::CONFIG_KEY,
+            'type' => 'json',
+            'value' => json_encode($config, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
         ]]]);
 
-        $this->step('Storefront config published (' . count($config['funnels']) . ' active funnel(s))');
+        $this->step(sprintf(
+            'Storefront config published (%d active funnel(s), %d offer product(s))',
+            count($config['funnels']),
+            array_sum(array_map(fn ($f) => count($f['offer_products']), $config['funnels'])),
+        ));
     }
 
     public function storefrontFunnel(Funnel $f): array
@@ -300,48 +314,66 @@ class FunnelSyncService
         $settings = FunnelDefaults::merge('settings', $f->settings);
 
         return [
-            'id'      => $f->id,
-            'name'    => $f->name,
+            'id' => $f->id,
+            'name' => $f->name,
             'trigger' => [
-                'all'         => (bool) $trigger['all'],
-                'cart_min'    => ($trigger['cart_value']['enabled'] ?? false) ? (float) $trigger['cart_value']['min'] : null,
-                'products'    => array_values(array_map(fn ($p) => (int) Gid::toId($p['id']), $trigger['products'])),
+                'all' => (bool) $trigger['all'],
+                'cart_min' => ($trigger['cart_value']['enabled'] ?? false) ? (float) $trigger['cart_value']['min'] : null,
+                'products' => array_values(array_map(fn ($p) => (int) Gid::toId($p['id']), $trigger['products'])),
                 'collections' => array_values(array_map(fn ($c) => (int) Gid::toId($c['id']), $trigger['collections'])),
-                'tags'        => array_values(array_map('strval', $trigger['tags'])),
+                'tags' => array_values(array_map('strval', $trigger['tags'])),
             ],
             'product_page' => ($placements['product_page']['enabled'] ?? false) ? ($placements['product_page']['style'] ?? 'inpage') : null,
-            'cart_page'    => (bool) ($placements['cart_page']['enabled'] ?? false),
-            'settings'     => [
-                'hide_oos'           => (bool) $settings['hide_out_of_stock'],
-                'show_compare'       => (bool) $settings['show_compare_price'],
+            'cart_page' => (bool) ($placements['cart_page']['enabled'] ?? false),
+            'settings' => [
+                'hide_oos' => (bool) $settings['hide_out_of_stock'],
+                'show_compare' => (bool) $settings['show_compare_price'],
                 'hide_once_rejected' => (bool) $settings['hide_once_rejected'],
-                'single'             => (bool) $settings['allow_single'],
-                'after_accept'       => $settings['after_accept'],
-                'reject'             => $settings['reject_behaviour'],
-                'delay'              => (int) $settings['popup_delay'],
-                'starts_at'          => $settings['starts_at'],
-                'ends_at'            => $settings['ends_at'],
+                'single' => (bool) $settings['allow_single'],
+                'after_accept' => $settings['after_accept'],
+                'reject' => $settings['reject_behaviour'],
+                'delay' => (int) $settings['popup_delay'],
+                'starts_at' => $settings['starts_at'],
+                'ends_at' => $settings['ends_at'],
+                'variant_selection' => $settings['variant_selection'],
             ],
             'design' => FunnelDefaults::merge('design', $f->design),
-            't'      => FunnelDefaults::merge('translations', $f->translations),
-            'items'  => $f->items->map(fn ($i) => [
+            't' => FunnelDefaults::merge('translations', $f->translations),
+            'items' => $f->items->map(fn ($i) => [
                 'product_id' => (int) Gid::toId($i->product_id),
                 'variant_id' => (int) Gid::toId($i->variant_id),
-                'handle'     => $i->handle,
-                'title'      => $i->product_title,
-                'variant'    => $i->variant_title !== 'Default Title' ? $i->variant_title : null,
-                'image'      => $i->image_url,
-                'qty'        => $i->quantity,
-                'max'        => $i->max_quantity,
-                'type'       => $i->discount_type,
-                'value'      => (float) $i->discount_value,
+                'handle' => $i->handle,
+                'title' => $i->product_title,
+                'variant' => $i->variant_title !== 'Default Title' ? $i->variant_title : null,
+                'image' => $i->image_url,
+                'qty' => $i->quantity,
+                'max' => $i->max_quantity,
+                'type' => $i->discount_type,
+                'value' => (float) $i->discount_value,
             ])->values()->all(),
+            // One entry per product with its variant choices; one single-variant entry per variant in separate mode.
+            'offer_products' => array_map(fn ($p) => [
+                'product_id' => (int) Gid::toId($p['product_id']),
+                'handle' => $p['default']['handle'],
+                'title' => $p['default']['product_title'],
+                'image' => $p['default']['image_url'],
+                'default_variant_id' => (int) Gid::toId($p['default_variant_id']),
+                'variants' => array_map(fn ($i) => [
+                    'variant_id' => (int) Gid::toId($i['variant_id']),
+                    'variant' => ($i['variant_title'] ?? null) !== 'Default Title' ? $i['variant_title'] : null,
+                    'image' => $i['image_url'],
+                    'qty' => (int) $i['quantity'],
+                    'max' => $i['max_quantity'],
+                    'type' => $i['discount_type'],
+                    'value' => (float) $i['discount_value'],
+                ], $p['items']),
+            ], $this->funnels->offerProducts($f->items, $settings['variant_selection'])),
         ];
     }
 
     protected function appInstallationId(): string
     {
-        return Cache::remember('funnels.app_installation.' . md5($this->client->credentials()->shopDomain()), now()->addDay(), function () {
+        return Cache::remember('funnels.app_installation.'.md5($this->client->credentials()->shopDomain()), now()->addDay(), function () {
             $data = $this->client->query('{ currentAppInstallation { id } }');
 
             return $data['currentAppInstallation']['id'] ?? throw new ShopifyApiException('Could not read the app installation.');
@@ -350,7 +382,7 @@ class FunnelSyncService
 
     protected function currency(): string
     {
-        return Cache::remember('funnels.currency.' . md5($this->client->credentials()->shopDomain()), now()->addDay(), function () {
+        return Cache::remember('funnels.currency.'.md5($this->client->credentials()->shopDomain()), now()->addDay(), function () {
             return $this->client->query('{ shop { currencyCode } }')['shop']['currencyCode'] ?? 'USD';
         });
     }
@@ -369,8 +401,8 @@ class FunnelSyncService
         $symbols = ['GBP' => '£', 'USD' => '$', 'EUR' => '€', 'INR' => '₹', 'AUD' => 'A$', 'CAD' => 'CA$', 'NZD' => 'NZ$', 'JPY' => '¥'];
 
         return isset($symbols[$currency])
-            ? $symbols[$currency] . number_format($value, $currency === 'JPY' ? 0 : 2)
-            : $currency . ' ' . number_format($value, 2);
+            ? $symbols[$currency].number_format($value, $currency === 'JPY' ? 0 : 2)
+            : $currency.' '.number_format($value, 2);
     }
 
     // ------------------------------------------------------------------
@@ -402,13 +434,13 @@ class FunnelSyncService
     protected function log(Funnel $funnel, string $operation, string $status, ?string $error, float $started): void
     {
         BundleSyncLog::create([
-            'funnel_id'   => $funnel->id,
-            'operation'   => $operation,
-            'status'      => $status,
-            'details'     => ['steps' => $this->steps, 'funnel' => $funnel->name],
-            'error'       => $error,
+            'funnel_id' => $funnel->id,
+            'operation' => $operation,
+            'status' => $status,
+            'details' => ['steps' => $this->steps, 'funnel' => $funnel->name],
+            'error' => $error,
             'duration_ms' => (int) ((microtime(true) - $started) * 1000),
-            'user_id'     => auth()->id(),
+            'user_id' => auth()->id(),
         ]);
     }
 }

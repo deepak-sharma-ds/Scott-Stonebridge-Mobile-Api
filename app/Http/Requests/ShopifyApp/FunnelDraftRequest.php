@@ -45,7 +45,7 @@ class FunnelDraftRequest extends FunnelRequest
         unset($rules['status']);
 
         $rules['name'] = ['nullable', 'string', 'max:255'];
-        $rules['items'] = ['sometimes', 'array', 'max:20'];
+        $rules['items'] = ['sometimes', 'array', 'max:'.config('bundles.funnel.max_items')];
         $rules['trigger'] = ['sometimes', 'array'];
         $rules['draft_step'] = ['nullable', 'integer', 'between:1,3'];
 

@@ -50,27 +50,31 @@ trait FakesShopifyCatalog
     /**
      * A variant node shaped like BundleCatalogService::fetchVariants asks for.
      *
-     * @param  array{sku?: ?string, price?: string, status?: string, channels?: ?array, title?: string}  $overrides
+     * `product` makes the variant belong to that product number (default: its own), `variant` sets the variant title,
+     * `stock` makes it inventory-tracked with that quantity (default: untracked), `continue_selling` sets the policy.
+     *
+     * @param  array{sku?: ?string, price?: string, status?: string, channels?: ?array, title?: string, product?: int, variant?: string, stock?: int, continue_selling?: bool}  $overrides
      */
     protected function variantNode(int $n, array $overrides = []): array
     {
         $channels = array_key_exists('channels', $overrides) ? $overrides['channels'] : ['Online Store'];
+        $product = $overrides['product'] ?? $n;
 
         return [
             'id' => self::variantId($n),
-            'title' => 'Default Title',
+            'title' => $overrides['variant'] ?? 'Default Title',
             'sku' => array_key_exists('sku', $overrides) ? $overrides['sku'] : "SKU{$n}",
             'price' => $overrides['price'] ?? '20.00',
             'compareAtPrice' => null,
-            'inventoryQuantity' => 50,
-            'inventoryPolicy' => 'DENY',
+            'inventoryQuantity' => $overrides['stock'] ?? 50,
+            'inventoryPolicy' => ($overrides['continue_selling'] ?? false) ? 'CONTINUE' : 'DENY',
             'availableForSale' => true,
-            'inventoryItem' => ['tracked' => false],
+            'inventoryItem' => ['tracked' => array_key_exists('stock', $overrides)],
             'image' => null,
             'product' => [
-                'id' => "gid://shopify/Product/{$n}",
-                'title' => $overrides['title'] ?? "Product {$n}",
-                'handle' => "product-{$n}",
+                'id' => "gid://shopify/Product/{$product}",
+                'title' => $overrides['title'] ?? "Product {$product}",
+                'handle' => "product-{$product}",
                 'status' => $overrides['status'] ?? 'ACTIVE',
                 'tags' => [],
                 'resourcePublicationsV2' => ['nodes' => $channels === null ? [] : array_map(fn ($name) => ['publication' => ['name' => $name]], $channels)],

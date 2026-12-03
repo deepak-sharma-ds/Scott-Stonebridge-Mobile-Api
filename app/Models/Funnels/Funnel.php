@@ -14,6 +14,12 @@ class Funnel extends Model
 
     public const INACTIVE = 'inactive';
 
+    /** Variant Selection (settings.variant_selection): one line per product with a variant dropdown (ADR 0031). */
+    public const VARIANTS_DROPDOWN = 'dropdown';
+
+    /** Variant Selection: one line per variant, all required (the behaviour before the dropdown). */
+    public const VARIANTS_SEPARATE = 'separate';
+
     protected $fillable = [
         'shop_domain', 'name', 'status', 'draft_step', 'trigger', 'placements', 'settings', 'design', 'translations',
         'published_at', 'discount_ids', 'sync_status', 'last_sync_error', 'last_synced_at', 'needs_review', 'review_reason', 'bundle_id',
