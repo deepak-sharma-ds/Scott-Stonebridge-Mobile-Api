@@ -19,7 +19,7 @@ curl --location 'http://127.0.0.1:8000/api/v1/auth/register' \
 --header 'Content-Type: application/json' \
 --data-raw '{
   "email": "deepak.sharma5@dotsquares.com",
-  "password": "Dots#123?",
+  "password": "D****123*",
   "first_name": "Deepak",
   "last_name": "Sharma"
 }'
@@ -75,7 +75,7 @@ curl --location 'http://127.0.0.1:8000/api/v1/auth/login' \
 --header 'Content-Type: application/json' \
 --data-raw '{
   "email": "deepak.sharma5@dotsquares.com",
-  "password": "Dots#123?"
+  "password": "D****123*"
 }'
 ```
 
