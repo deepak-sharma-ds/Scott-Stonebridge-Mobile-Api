@@ -19,7 +19,7 @@ curl --location 'http://127.0.0.1:8000/api/v1/auth/register' \
 --header 'Content-Type: application/json' \
 --data-raw '{
   "email": "deepak.sharma5@dotsquares.com",
-  "password": "D****123*",
+  "password": "<TEST_CUSTOMER_PASSWORD>",
   "first_name": "Deepak",
   "last_name": "Sharma"
 }'
@@ -62,7 +62,7 @@ Ensure your `.env` file has the correct Shopify credentials:
 
 ```env
 SHOPIFY_STORE_DOMAIN=scott-stonebridge.myshopify.com
-SHOPIFY_STOREFRONT_ACCESS_TOKEN=a8b6eafc70a7e8b9d601c50961dfe3e0
+SHOPIFY_STOREFRONT_ACCESS_TOKEN=your-storefront-access-token
 SHOPIFY_API_VERSION=2024-07
 ```
 
@@ -75,7 +75,7 @@ curl --location 'http://127.0.0.1:8000/api/v1/auth/login' \
 --header 'Content-Type: application/json' \
 --data-raw '{
   "email": "deepak.sharma5@dotsquares.com",
-  "password": "D****123*"
+  "password": "<TEST_CUSTOMER_PASSWORD>"
 }'
 ```
 
