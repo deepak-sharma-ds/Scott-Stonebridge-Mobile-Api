@@ -86,6 +86,29 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Needs Review reminders
+    |--------------------------------------------------------------------------
+    | A delivery held in Needs Review alerts the admin at entry (one digest per
+    | order), then reminds them. Reminders never change a delivery's state.
+    |
+    | reminder_hours   hours after a delivery entered Needs Review at which
+    |                  each reminder is due, comma-separated: the default sends
+    |                  three, at 24h, 72h and 168h.
+    | recurring_hours  after the last reminder, a digest repeats this often for
+    |                  as long as the delivery is still held.
+    */
+    'review' => [
+        'reminder_hours' => array_values(array_filter(
+            array_map(fn ($h) => (int) trim((string) $h), explode(',', (string) env('CAMPAIGN_EMAIL_REVIEW_REMINDER_HOURS', '24,72,168'))),
+            fn (int $h) => $h > 0
+        )),
+        'recurring_hours' => max(1, (int) env('CAMPAIGN_EMAIL_REVIEW_RECURRING_HOURS', 168)),
+        // Internal Shopify order tag set while any delivery of the order is in Needs Review. Empty disables tagging.
+        'order_tag' => env('CAMPAIGN_EMAIL_REVIEW_ORDER_TAG', 'campaign-needs-review'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Scheduled send
     |--------------------------------------------------------------------------
     | Same algorithm as email_reading.schedule (shared via

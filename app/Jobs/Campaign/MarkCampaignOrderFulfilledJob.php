@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
- * Fulfill a campaign delivery's Shopify order line item after its email is sent.
+ * Fulfill one unit of a campaign delivery's Shopify order line item after its email is sent.
  *
  * Dispatched from SendCampaignEmailJob once the delivery is marked `sent`, so a
  * Shopify failure can never block or re-trigger the email. Only the campaign
@@ -59,7 +59,9 @@ class MarkCampaignOrderFulfilledJob implements ShouldQueue
 
         $notifyCustomer = (bool) config('campaign_email.fulfillment.notify_customer', false);
 
-        $result = $fulfillmentService->fulfillLineItems($orderId, [$lineItemId], $notifyCustomer);
+        // One delivery fulfils exactly one unit of its line (ADR 0032): held or
+        // unsent extra units of the same line stay open in Shopify.
+        $result = $fulfillmentService->fulfillLineItems($orderId, [$lineItemId], $notifyCustomer, 1);
 
         // Stamp whether a fulfillment was created or there was simply nothing
         // open to fulfill — both mean "no further action for this delivery".

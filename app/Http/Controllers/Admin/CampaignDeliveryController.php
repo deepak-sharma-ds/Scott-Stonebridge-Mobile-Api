@@ -3,15 +3,20 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\CampaignDeliveryBulkRequest;
+use App\Http\Requests\CampaignDeliveryReleaseRequest;
 use App\Http\Requests\CampaignDeliveryUpdateRequest;
 use App\Mail\CampaignEmailMail;
 use App\Models\CampaignDelivery;
 use App\Models\CampaignProduct;
 use App\Models\MarketingCampaign;
 use App\Services\CampaignEmail\CampaignDeliveryAdminService;
+use App\Services\CampaignEmail\CampaignReviewDigestService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
@@ -24,11 +29,13 @@ class CampaignDeliveryController extends Controller
 
     public function index(Request $request)
     {
-        $filters = $request->only(['status', 'search', 'engagement', 'campaign', 'from', 'to']);
+        $filters = $request->only(['status', 'search', 'engagement', 'campaign', 'from', 'to', 'review']);
         $deliveries = $this->service->paginateDeliveries($filters);
 
         return view('admin.campaign_deliveries.index', [
             'deliveries' => $deliveries,
+            'reviewRecipientMissing' => ! app(CampaignReviewDigestService::class)->isRecipientConfigured()
+                && CampaignDelivery::needsReview()->exists(),
             'statuses' => CampaignDelivery::statusLabels(),
             'engagements' => CampaignDelivery::engagementFilterLabels(),
             'campaigns' => MarketingCampaign::orderBy('name')->get(),
@@ -125,14 +132,64 @@ class CampaignDeliveryController extends Controller
     public function cancel(CampaignDelivery $delivery): RedirectResponse
     {
         try {
-            if (! $this->service->cancel($delivery)) {
-                return back()->with('error', 'Only pending or failed deliveries can be cancelled.');
+            if (! $this->service->cancel($delivery, Auth::id())) {
+                return back()->with('error', 'Only pending, failed or Needs Review deliveries can be cancelled.');
             }
 
             return back()->with('success', 'Delivery cancelled. No email will be sent.');
         } catch (RuntimeException $e) {
             return back()->with('error', $e->getMessage());
         }
+    }
+
+    public function release(CampaignDeliveryReleaseRequest $request, CampaignDelivery $delivery): RedirectResponse
+    {
+        try {
+            $this->service->release($delivery, $request->validated('release_at'), Auth::id());
+
+            return back()->with('success', 'Delivery released. It will send '.($request->filled('release_at') ? 'at the chosen time.' : 'shortly.'));
+        } catch (RuntimeException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+    }
+
+    public function bulkRelease(CampaignDeliveryBulkRequest $request): RedirectResponse
+    {
+        $result = $this->service->bulkRelease(
+            array_map('intval', $request->validated('ids')),
+            $request->validated('release_at'),
+            Auth::id()
+        );
+
+        return $this->bulkResponse('released', $result['released'], $result['skipped']);
+    }
+
+    public function bulkCancel(CampaignDeliveryBulkRequest $request): RedirectResponse
+    {
+        $result = $this->service->bulkCancel(
+            array_map('intval', $request->validated('ids')),
+            Auth::id()
+        );
+
+        return $this->bulkResponse('cancelled', $result['cancelled'], $result['skipped']);
+    }
+
+    /**
+     * @param  array<int,string>  $skipped  reasons keyed by delivery id
+     */
+    private function bulkResponse(string $verb, int $done, array $skipped): RedirectResponse
+    {
+        $response = back()->with($done > 0 ? 'success' : 'error', "{$done} ".Str::plural('delivery', $done)." {$verb}.");
+
+        if ($skipped !== []) {
+            $lines = [];
+            foreach ($skipped as $id => $reason) {
+                $lines[] = "#{$id}: {$reason}";
+            }
+            $response->with('bulk_skipped', $lines);
+        }
+
+        return $response;
     }
 
     public function reactivate(CampaignDelivery $delivery): RedirectResponse
@@ -183,6 +240,6 @@ class CampaignDeliveryController extends Controller
 
     public function export(Request $request): StreamedResponse
     {
-        return $this->service->exportCsv($request->only(['status', 'search', 'engagement', 'campaign', 'from', 'to']));
+        return $this->service->exportCsv($request->only(['status', 'search', 'engagement', 'campaign', 'from', 'to', 'review']));
     }
 }

@@ -50,7 +50,7 @@ A Calendly-style scheduling feature backed by Google Calendar. `AvailabilityTemp
 
 ### 5. Campaign Email Automation
 
-Marketing-campaign-attributed product emails. `MarketingCampaign` → `CampaignProduct` → `CampaignProductResponse` (one pre-generated AI-or-manual response per product, never per delivery — see ADR 0003/0004/0005) → `CampaignDelivery` (per-order-line, status machine pending→generated→sent→failed/cancelled). Triggered by HMAC-verified webhooks (`Webhook\Campaign\*`) dispatching `Jobs\Campaign\*`. Fully isolated from Email Reading Automation by design (ADR 0001) — no shared tables/controllers/jobs beyond generic plumbing.
+Marketing-campaign-attributed product emails. `MarketingCampaign` → `CampaignProduct` → `CampaignProductResponse` (one pre-generated AI-or-manual response per product, never per delivery — see ADR 0003/0004/0005) → `CampaignDelivery` (**per unit** of an order line, keyed by line item + `unit`; status machine pending→sending→sent→failed/cancelled, plus `needs_review` — a hold for a human, never auto-sent, with a `NeedsReviewReason` enum; see ADR 0032–0034, `docs/Email-Automation-Lifecycle-and-Deployment.md` §3a and the Campaign Email `CONTEXT.md`). Also: repeat purchases are held, refunds act per unit, a live Shopify order check runs before the first send, admins get Needs Review digests/reminders and the order gets an internal tag while held. Triggered by HMAC-verified webhooks (`Webhook\Campaign\*`) dispatching `Jobs\Campaign\*`. Fully isolated from Email Reading Automation by design (ADR 0001) — no shared tables/controllers/jobs beyond generic plumbing.
 
 ### 6. Email Reading Automation
 
@@ -104,7 +104,7 @@ The schema mirrors the same two eras as the code. Grouped by domain (not chronol
 
 **Push/Klaviyo**: `device_tokens`, `push_notifications` (gained `read_at`/`cleared_at` for an in-app inbox), `klaviyo_webhook_events`, `klaviyo_campaign_sweeps` (content payload grew from cursor-only to carrying full message bodies across 3 ALTERs).
 
-**Campaign Email**: `marketing_campaigns`, `campaign_products` (gained `shopify_variant_id`), `campaign_product_responses` (one per product, unique constraint), `campaign_deliveries` (structurally near-identical to `email_reading_deliveries` — same status/attempts/error_message shape, different domain).
+**Campaign Email**: `marketing_campaigns`, `campaign_products` (gained `shopify_variant_id`), `campaign_product_responses` (one per product, unique constraint), `campaign_deliveries` (structurally near-identical to `email_reading_deliveries` — same status/attempts/error_message shape, different domain — plus per-unit `unit`, Needs Review columns `review_reason`/`review_message`/`needs_review_at`, reminder tracking, `released_by`/`cancelled_by` audit and `line_refunded_quantity`).
 
 **Known legacy table with no CREATE migration**: `configurations` — the `Configuration` model's table has no `create_configurations_table.php` anywhere; it predates the current migration history. Already documented in ADR 0006 and tolerated explicitly in `AppServiceProvider::configHandler()` and the chatbot's own seed migration (both check `Schema::hasTable()` first). No other model/table pair in the repo has this gap.
 

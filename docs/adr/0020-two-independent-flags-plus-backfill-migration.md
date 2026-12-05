@@ -1,0 +1,18 @@
+# Two independent flags on Reading Product, with a backfill migration to protect production
+
+**Context**: A synced Reading Product needs to answer two unrelated questions that were previously conflated into a single `is_active` boolean: (1) should the checkout extension show its question form, and (2) should the post-purchase webhook pipeline auto-generate and send the AI reading email. These diverge in real scenarios this feature was built to support: a product can capture checkout answers while Scott still writes and sends that particular reading's email by hand (pre-automation-style), and a product can be temporarily pulled from checkout (`is_active = false`) without losing its automation configuration.
+
+**Decision**: Two independent booleans on `email_reading_products`:
+- `is_active` (existing) — pause/resume switch, and on its own the entire checkout-eligibility gate (see `docs/domain/email-reading-automation/CONTEXT.md` → Checkout-Registered). An empty `questions_schema` on an active row is a valid, permanent state (some readings need no personalization) — not an error, not a reason to hide the product from checkout; the questions API still returns it, just with an empty `questions` list.
+- `is_automation_enabled` (new, default `false`) — gates the post-purchase webhook match (`EmailReadingProduct::active()->where('is_automation_enabled', true)`). When false, the webhook treats the line item exactly as if the product were unmatched: no `EmailReadingDelivery` row is created, no pipeline involvement, Scott handles that email manually outside the system.
+
+Both flags are admin-toggled explicitly in the Edit form — neither is inferred from schema/prompt completeness — because an inferred flag can't be temporarily turned off without destroying the underlying configuration, and this flag flips what's live at checkout / what auto-sends, which is too consequential to leave to an implicit rule.
+
+Because `is_automation_enabled` defaults to `false` and the 9 existing seeded products are already live in production (fully configured, actively emailing via the current webhook flow), the migration that adds the column also backfills `is_automation_enabled = true` for every row where `is_active` is currently `true`. Without this, deploying the migration would silently stop automated emails for every currently-live product until an admin manually re-toggled each one — a production gap with no recovery path, since a skipped line item never creates a Delivery row to catch up later.
+
+**Considered and rejected**:
+- **Single flag, reused `is_active` for both meanings** — rejected; collapses two independent real-world states (checkout-visible vs. auto-emailed) back into one, reintroducing the exact ambiguity this design resolves.
+- **Auto-computing `is_automation_enabled` from schema/prompt completeness** — rejected; removes the admin's ability to pause automation on an already-fully-configured product without blanking its configuration, and risks a half-edited product going live mid-edit.
+- **Leaving the 9 existing products to be manually re-toggled post-deploy** — rejected; any order placed in the gap between deploy and manual toggling gets no reading email at all, with no way to detect or recover it after the fact (Option B for the "automation-disabled but registered" case, agreed separately, means no Delivery row is ever created to fall back on).
+
+**Consequence**: Future schema/prompt edits to an already-`is_automation_enabled = true` product take effect immediately on the next matching webhook — there's no separate "republish" step. An admin editing a live product's prompt should be aware the change is live the moment it's saved, not staged.

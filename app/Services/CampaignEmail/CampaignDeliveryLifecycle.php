@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace App\Services\CampaignEmail;
 
+use App\Enums\NeedsReviewReason;
 use App\Jobs\Campaign\MarkCampaignOrderFulfilledJob;
 use App\Jobs\Campaign\NotifyCampaignFailureJob;
 use App\Jobs\Campaign\SendCampaignEmailJob;
+use App\Jobs\Campaign\SyncCampaignOrderReviewTagJob;
 use App\Models\CampaignDelivery;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
@@ -36,6 +38,7 @@ class CampaignDeliveryLifecycle
         CampaignDelivery::STATUS_PENDING,
         CampaignDelivery::STATUS_FAILED,
         CampaignDelivery::STATUS_CANCELLED,
+        CampaignDelivery::STATUS_NEEDS_REVIEW,
     ];
 
     /**
@@ -45,6 +48,8 @@ class CampaignDeliveryLifecycle
      */
     public function dispatchDue(): int
     {
+        $this->holdUnpairedDeliveries();
+
         $ids = CampaignDelivery::query()
             ->where('status', CampaignDelivery::STATUS_PENDING)
             ->whereNotNull('campaign_product_id')
@@ -67,6 +72,29 @@ class CampaignDeliveryLifecycle
         }
 
         return $dispatched;
+    }
+
+    /**
+     * Pending deliveries whose pairing is gone (a Campaign Product deleted
+     * before unlinking was blocked) can never be sent. List them in Needs
+     * Review instead of letting the dispatcher skip them silently.
+     *
+     * @return int number of deliveries held
+     */
+    public function holdUnpairedDeliveries(): int
+    {
+        $held = 0;
+
+        CampaignDelivery::query()
+            ->where('status', CampaignDelivery::STATUS_PENDING)
+            ->whereNull('campaign_product_id')
+            ->each(function (CampaignDelivery $delivery) use (&$held) {
+                if ($this->holdForReview($delivery, NeedsReviewReason::ProductNotLinked)) {
+                    $held++;
+                }
+            });
+
+        return $held;
     }
 
     /**
@@ -126,6 +154,10 @@ class CampaignDeliveryLifecycle
     {
         $this->assertNotSending($delivery);
 
+        if ($delivery->status === CampaignDelivery::STATUS_NEEDS_REVIEW) {
+            throw new RuntimeException('This delivery is held in Needs Review and cannot be sent until an admin releases it.');
+        }
+
         $this->assertResponseResolved($delivery);
 
         if ($delivery->status === CampaignDelivery::STATUS_CANCELLED) {
@@ -151,14 +183,121 @@ class CampaignDeliveryLifecycle
     }
 
     /**
+     * Hold a delivery in Needs Review with the specific reason. Allowed from
+     * `pending` and `failed`; a delivery already in Needs Review only has its
+     * reason refreshed (the original entry time is kept). `sending`, `sent`
+     * and `cancelled` are never overwritten. Nothing automatic leaves this
+     * state: only an admin action does.
+     *
+     * @param  array<string,mixed>  $context  see NeedsReviewReason::message()
+     * @return bool false when the delivery was in a state that cannot be held
+     */
+    public function holdForReview(CampaignDelivery $delivery, NeedsReviewReason $reason, array $context = []): bool
+    {
+        $message = $reason->message($context);
+
+        $entered = CampaignDelivery::query()
+            ->whereKey($delivery->id)
+            ->whereIn('status', [CampaignDelivery::STATUS_PENDING, CampaignDelivery::STATUS_FAILED])
+            ->update([
+                'status' => CampaignDelivery::STATUS_NEEDS_REVIEW,
+                'review_reason' => $reason->value,
+                'review_message' => $message,
+                'needs_review_at' => Carbon::now(),
+                'error_message' => null,
+                'claim_token' => null,
+                'claimed_at' => null,
+            ]);
+
+        $refreshed = $entered === 1 || CampaignDelivery::query()
+            ->whereKey($delivery->id)
+            ->where('status', CampaignDelivery::STATUS_NEEDS_REVIEW)
+            ->update(['review_reason' => $reason->value, 'review_message' => $message]) === 1;
+
+        $delivery->refresh();
+
+        if ($entered === 1) {
+            $this->syncReviewTag((int) $delivery->shopify_order_id);
+        }
+
+        return $refreshed;
+    }
+
+    /**
+     * Queue a reconcile of the order's internal Needs Review tag in Shopify.
+     * Never throws and never affects delivery state.
+     */
+    public function syncReviewTag(int $orderId): void
+    {
+        if ($orderId === 0 || trim((string) config('campaign_email.review.order_tag')) === '') {
+            return;
+        }
+
+        SyncCampaignOrderReviewTagJob::dispatch($orderId)
+            ->onConnection(config('campaign_email.queue.connection'))
+            ->onQueue(config('campaign_email.queue.mail'));
+    }
+
+    /**
+     * Release a delivery from Needs Review (admin action). It must now resolve
+     * to one Campaign Response and have an email; otherwise it is refused with
+     * the reason, and nothing changes. On release the delivery becomes
+     * `pending` due at `$at` (null = now), so the dispatcher sends it: a
+     * delivery whose time has already passed sends straight away. Who released
+     * it is recorded.
+     *
+     * @throws RuntimeException when the delivery cannot be released
+     */
+    public function release(CampaignDelivery $delivery, ?Carbon $at = null, ?int $adminId = null): void
+    {
+        $this->assertNotSending($delivery);
+
+        if ($delivery->status !== CampaignDelivery::STATUS_NEEDS_REVIEW) {
+            throw new RuntimeException('Only a delivery in Needs Review can be released.');
+        }
+
+        if (trim((string) $delivery->customer_email) === '') {
+            throw new RuntimeException('Add the customer email before releasing this delivery.');
+        }
+
+        $this->assertResponseResolved($delivery);
+
+        $now = Carbon::now();
+
+        $released = CampaignDelivery::query()
+            ->whereKey($delivery->id)
+            ->where('status', CampaignDelivery::STATUS_NEEDS_REVIEW)
+            ->update([
+                'status' => CampaignDelivery::STATUS_PENDING,
+                'scheduled_at' => $at ?? $now,
+                'review_reason' => null,
+                'review_message' => null,
+                'needs_review_at' => null,
+                'error_message' => null,
+                'released_by' => $adminId,
+                'released_at' => $now,
+            ]);
+
+        $delivery->refresh();
+
+        if ($released !== 1) {
+            throw new RuntimeException('This delivery changed state just now. Refresh and try again.');
+        }
+
+        $this->syncReviewTag((int) $delivery->shopify_order_id);
+    }
+
+    /**
      * Cancel a not-yet-sent delivery. `failed` is included so an admin can
-     * write off an unrecoverable Attribution Failure. `sent` is final.
+     * write off an unrecoverable Attribution Failure, and `needs_review` so an
+     * admin can drop a held entry. `sent` is final. Who cancelled it is
+     * recorded when known.
      *
      * @return bool false when it was already sent/cancelled (nothing changed)
      *
      * @throws RuntimeException when the delivery is being sent right now
      */
-    public function cancel(CampaignDelivery $delivery): bool
+    public function cancel(CampaignDelivery $delivery, ?int $adminId = null): bool
     {
         $this->assertNotSending($delivery);
 
@@ -167,10 +306,19 @@ class CampaignDeliveryLifecycle
             ->whereIn('status', [
                 CampaignDelivery::STATUS_PENDING,
                 CampaignDelivery::STATUS_FAILED,
+                CampaignDelivery::STATUS_NEEDS_REVIEW,
             ])
-            ->update(['status' => CampaignDelivery::STATUS_CANCELLED]);
+            ->update([
+                'status' => CampaignDelivery::STATUS_CANCELLED,
+                'cancelled_by' => $adminId,
+                'cancelled_at' => Carbon::now(),
+            ]);
 
         $delivery->refresh();
+
+        if ($cancelled === 1) {
+            $this->syncReviewTag((int) $delivery->shopify_order_id);
+        }
 
         return $cancelled === 1;
     }
@@ -189,13 +337,72 @@ class CampaignDeliveryLifecycle
             ->whereIn('status', [
                 CampaignDelivery::STATUS_PENDING,
                 CampaignDelivery::STATUS_GENERATED,
+                CampaignDelivery::STATUS_NEEDS_REVIEW,
             ]);
 
         if ($lineItemIds !== null) {
             $query->whereIn('shopify_line_item_id', $lineItemIds);
         }
 
-        return $query->update(['status' => CampaignDelivery::STATUS_CANCELLED]);
+        $cancelled = $query->update([
+            'status' => CampaignDelivery::STATUS_CANCELLED,
+            'cancelled_at' => Carbon::now(),
+        ]);
+
+        if ($cancelled > 0) {
+            $this->syncReviewTag($orderId);
+        }
+
+        return $cancelled;
+    }
+
+    /**
+     * Apply one refund to the unsent deliveries of an order. Refunds consume
+     * the extra units first: after the refund, every unsent delivery whose unit
+     * number is above the quantity still unrefunded is cancelled, so unit 1 is
+     * cancelled only once the whole line is refunded (even when a higher unit
+     * was already sent). Held (Needs Review) entries are cancelled too, and the
+     * remaining entries of a partly refunded line are marked with the refunded
+     * quantity.
+     *
+     * @param  array<int,int>  $refundedQuantities  line item id => units refunded by this refund
+     * @return int number of deliveries cancelled
+     */
+    public function applyRefund(int $orderId, array $refundedQuantities): int
+    {
+        $cancelled = 0;
+
+        foreach ($refundedQuantities as $lineItemId => $quantity) {
+            $quantity = max(1, (int) $quantity);
+
+            $line = CampaignDelivery::query()
+                ->where('shopify_order_id', $orderId)
+                ->where('shopify_line_item_id', $lineItemId);
+
+            (clone $line)->increment('line_refunded_quantity', $quantity);
+
+            $ordered = (int) (clone $line)->max('unit');
+            $refunded = (int) (clone $line)->max('line_refunded_quantity');
+            $remaining = max(0, $ordered - $refunded);
+
+            $cancelled += (clone $line)
+                ->whereIn('status', [
+                    CampaignDelivery::STATUS_PENDING,
+                    CampaignDelivery::STATUS_GENERATED,
+                    CampaignDelivery::STATUS_NEEDS_REVIEW,
+                ])
+                ->where('unit', '>', $remaining)
+                ->update([
+                    'status' => CampaignDelivery::STATUS_CANCELLED,
+                    'cancelled_at' => Carbon::now(),
+                ]);
+        }
+
+        if ($cancelled > 0) {
+            $this->syncReviewTag($orderId);
+        }
+
+        return $cancelled;
     }
 
     /**
@@ -376,6 +583,26 @@ class CampaignDeliveryLifecycle
         }
 
         return $updated === 1;
+    }
+
+    /**
+     * Cancel a delivery under the owning claim because the live order check
+     * found the order cancelled or refunded. No email is sent and nothing is
+     * fulfilled; the reason is kept on the row.
+     */
+    public function cancelUnderClaim(int $deliveryId, string $claimToken, string $reason): bool
+    {
+        return CampaignDelivery::query()
+            ->whereKey($deliveryId)
+            ->where('status', CampaignDelivery::STATUS_SENDING)
+            ->where('claim_token', $claimToken)
+            ->update([
+                'status' => CampaignDelivery::STATUS_CANCELLED,
+                'error_message' => $reason,
+                'cancelled_at' => Carbon::now(),
+                'claim_token' => null,
+                'claimed_at' => null,
+            ]) === 1;
     }
 
     /**

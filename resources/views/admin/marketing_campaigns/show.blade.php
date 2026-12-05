@@ -24,6 +24,9 @@
         @if (session('success'))
             <div class="alert alert-success">{{ session('success') }}</div>
         @endif
+        @foreach ((array) session('coverage_warnings', []) as $warning)
+            <div class="alert alert-warning">{{ $warning }}</div>
+        @endforeach
         @if (session('error'))
             <div class="alert alert-danger">{{ session('error') }}</div>
         @endif
@@ -36,6 +39,8 @@
                 </ul>
             </div>
         @endif
+
+        @include('admin.marketing_campaigns._coverage_report', ['coverage' => $coverage])
 
         <div class="card p-4" x-data="{ source: 'manual' }" style="margin-bottom:1.5rem;">
             <h3 style="margin-top:0;">Link a product</h3>

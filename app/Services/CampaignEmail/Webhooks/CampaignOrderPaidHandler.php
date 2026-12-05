@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Services\CampaignEmail\Webhooks;
 
 use App\Contracts\Shopify\ShopifyWebhookHandlerInterface;
-use App\Jobs\Campaign\NotifyCampaignFailureJob;
+use App\Enums\NeedsReviewReason;
+use App\Jobs\Campaign\SendCampaignReviewEntryDigestJob;
+use App\Jobs\Campaign\SyncCampaignOrderReviewTagJob;
 use App\Models\CampaignDelivery;
 use App\Models\CampaignProduct;
 use App\Models\EmailReadingProduct;
@@ -22,15 +24,19 @@ use Illuminate\Support\Facades\Log;
  * Handles a Shopify orders/paid event for Campaign Email Automation.
  *
  * Fully isolated from the reading flow (separate endpoint, handler, tables).
- * For each line item whose product is registered against any campaign,
- * resolves the hidden `_campaign_key` line-item property to exactly one active
- * campaign + product + pre-generated response. Any resolution failure is
- * recorded as a failed delivery and flagged for a human — never guessed,
- * never retried, never auto-fulfilled.
  *
- * Campaign products must be vip-tagged (the `is_vip` snapshot synced from
- * Shopify). A product that is ALSO an automation-enabled Reading Product is
- * an ambiguous registration and is refused the same way.
+ * Every Vip line item (a product carrying the `vip` tag, or one registered
+ * against any campaign) becomes one delivery per unit (ADR 0032). A unit that
+ * resolves to exactly one active campaign + product + pre-generated response is
+ * `pending` and sends on schedule. Any unit that cannot - for any of the nine
+ * reasons in NeedsReviewReason - is held in Needs Review with the specific
+ * reason, never guessed, never retried and never auto-fulfilled (ADR 0033).
+ * Evidence is only the hidden `_campaign_key` line-item property (ADR 0002).
+ * A campaign authorizes a purchase if it is active when the order arrives
+ * (ADR 0034); later changes do not affect a resolved delivery.
+ *
+ * Lines that are not Vip products and not registered for any campaign belong to
+ * other flows and create nothing here.
  */
 class CampaignOrderPaidHandler implements ShopifyWebhookHandlerInterface
 {
@@ -45,6 +51,7 @@ class CampaignOrderPaidHandler implements ShopifyWebhookHandlerInterface
         $customerEmail = $order['email']
             ?? $order['contact_email']
             ?? ($order['customer']['email'] ?? null);
+        $customerEmail = $customerEmail === null || trim((string) $customerEmail) === '' ? null : (string) $customerEmail;
 
         $allowlist = (array) config('campaign_email.test_emails', []);
         if (! empty($allowlist)) {
@@ -53,10 +60,6 @@ class CampaignOrderPaidHandler implements ShopifyWebhookHandlerInterface
             if ($incoming === '' || ! in_array($incoming, $allowlist, true)) {
                 return WebhookOutcome::ignored('not_in_test_allowlist');
             }
-        }
-
-        if (! $customerEmail) {
-            return WebhookOutcome::ignored('no_customer_email');
         }
 
         $lineItems = (array) ($order['line_items'] ?? []);
@@ -72,25 +75,27 @@ class CampaignOrderPaidHandler implements ShopifyWebhookHandlerInterface
             return WebhookOutcome::ignored('no_line_items');
         }
 
+        /** @var Collection<int,Collection<int,CampaignProduct>> $campaignProductsByProductId */
         $campaignProductsByProductId = CampaignProduct::whereIn('shopify_product_id', $productIds)
             ->get()
             ->groupBy('shopify_product_id');
 
-        if ($campaignProductsByProductId->isEmpty()) {
-            return WebhookOutcome::ignored('no_matching_product');
-        }
-
-        $registeredIds = $campaignProductsByProductId->keys()->map(fn ($id) => (int) $id)->all();
-
-        $vipIds = UnlistedProduct::whereIn('shopify_product_id', $registeredIds)
+        $vipIds = UnlistedProduct::whereIn('shopify_product_id', $productIds)
             ->where('is_vip', true)
             ->pluck('shopify_product_id')
             ->map(fn ($id) => (int) $id)
             ->all();
 
+        $registeredIds = $campaignProductsByProductId->keys()->map(fn ($id) => (int) $id)->all();
+        $candidateIds = array_values(array_unique(array_merge($registeredIds, $vipIds)));
+
+        if (empty($candidateIds)) {
+            return WebhookOutcome::ignored('no_matching_product');
+        }
+
         $readingIds = EmailReadingProduct::active()
             ->automationEnabled()
-            ->whereIn('shopify_product_id', $registeredIds)
+            ->whereIn('shopify_product_id', $candidateIds)
             ->pluck('shopify_product_id')
             ->map(fn ($id) => (int) $id)
             ->all();
@@ -121,78 +126,110 @@ class CampaignOrderPaidHandler implements ShopifyWebhookHandlerInterface
         $expeditedAt = ($sameDay && $scheduledAt) ? Carbon::now() : null;
 
         $created = 0;
-        $failed = 0;
+        $held = 0;
 
         foreach ($lineItems as $line) {
             $productId = isset($line['product_id']) ? (int) $line['product_id'] : 0;
             $lineItemId = isset($line['id']) ? (int) $line['id'] : 0;
 
-            if ($productId === 0 || $lineItemId === 0) {
+            if ($productId === 0 || $lineItemId === 0 || ! in_array($productId, $candidateIds, true)) {
                 continue;
             }
 
-            /** @var Collection<int,CampaignProduct>|null $candidates */
-            $candidates = $campaignProductsByProductId->get($productId);
-            if (! $candidates) {
-                continue;
-            }
+            /** @var Collection<int,CampaignProduct> $candidates every CampaignProduct row for this product, across all campaigns */
+            $candidates = $campaignProductsByProductId->get($productId, collect());
 
-            if (in_array($productId, $readingIds, true)) {
-                [$campaignProduct, $failureReason] = [null, 'product is registered as both a Campaign Product and a Reading Product'];
-            } elseif (! in_array($productId, $vipIds, true)) {
-                [$campaignProduct, $failureReason] = [null, 'product is not vip-tagged in the synced catalog'];
-            } else {
-                [$campaignProduct, $failureReason] = $this->resolvePairing($line, $candidates);
-            }
-
-            if ($failureReason !== null) {
-                $delivery = CampaignDelivery::firstOrCreate(
-                    ['shopify_line_item_id' => $lineItemId],
-                    [
-                        'shopify_order_id' => $orderId,
-                        'campaign_product_id' => $campaignProduct?->id,
-                        'customer_email' => $customerEmail,
-                        'customer_name' => $customerName ?: null,
-                        'status' => CampaignDelivery::STATUS_FAILED,
-                        'error_message' => $failureReason,
-                    ]
-                );
-
-                if ($delivery->wasRecentlyCreated) {
-                    NotifyCampaignFailureJob::dispatch($delivery->id, $failureReason)
-                        ->onConnection(config('campaign_email.queue.connection'))
-                        ->onQueue(config('campaign_email.queue.mail'));
-                    $failed++;
-                }
-
-                continue;
-            }
-
-            // The delivery row alone decides when it sends: the dispatcher
-            // claims it once scheduled_at is due (no delayed job is queued).
-            $delivery = CampaignDelivery::firstOrCreate(
-                ['shopify_line_item_id' => $lineItemId],
-                [
-                    'shopify_order_id' => $orderId,
-                    'campaign_product_id' => $campaignProduct->id,
-                    'customer_email' => $customerEmail,
-                    'customer_name' => $customerName ?: null,
-                    'status' => CampaignDelivery::STATUS_PENDING,
-                    'scheduled_at' => $scheduledAt,
-                    'expedited_at' => $expeditedAt,
-                ]
+            [$campaignProduct, $reason, $context] = $this->classify(
+                $line,
+                $candidates,
+                isVip: in_array($productId, $vipIds, true),
+                isReadingProduct: in_array($productId, $readingIds, true),
+                hasEmail: $customerEmail !== null,
             );
 
-            if ($delivery->wasRecentlyCreated) {
-                $created++;
+            $quantity = max(1, (int) ($line['quantity'] ?? 1));
+
+            for ($unit = 1; $unit <= $quantity; $unit++) {
+                if (CampaignDelivery::where('shopify_line_item_id', $lineItemId)->where('unit', $unit)->exists()) {
+                    continue;
+                }
+
+                $unitReason = $reason;
+                $unitContext = $context;
+
+                // Only the first unit a customer ever gets for a pairing sends;
+                // every further unit is a Repeat Purchase (ADR 0032).
+                // A missing email only holds unit 1: further units of the same
+                // line are still repeats, so they must not become sendable
+                // just because the admin later adds the email.
+                $emailMissing = $unitReason === NeedsReviewReason::CustomerEmailMissing;
+
+                if (($unitReason === null || $emailMissing) && $campaignProduct !== null) {
+                    $earlier = $emailMissing
+                        ? ($unit > 1 ? $this->firstUnitOfLine($lineItemId) : null)
+                        : $this->earlierDelivery((string) $customerEmail, $campaignProduct->id);
+
+                    if ($earlier !== null) {
+                        $unitReason = NeedsReviewReason::RepeatPurchase;
+                        $unitContext = ['order' => $earlier->shopify_order_id, 'unit' => $earlier->unit];
+                    }
+                }
+
+                $attributes = [
+                    'shopify_order_id' => $orderId,
+                    'campaign_product_id' => $campaignProduct?->id,
+                    'customer_email' => $customerEmail,
+                    'customer_name' => $customerName ?: null,
+                    'scheduled_at' => $scheduledAt,
+                    'expedited_at' => $expeditedAt,
+                ];
+
+                // The delivery row alone decides when it sends: the dispatcher
+                // claims a pending one once scheduled_at is due (no delayed job).
+                $attributes += $unitReason === null
+                    ? ['status' => CampaignDelivery::STATUS_PENDING]
+                    : [
+                        'status' => CampaignDelivery::STATUS_NEEDS_REVIEW,
+                        'review_reason' => $unitReason,
+                        'review_message' => $unitReason->message($unitContext),
+                        'needs_review_at' => Carbon::now(),
+                    ];
+
+                $delivery = CampaignDelivery::firstOrCreate(
+                    ['shopify_line_item_id' => $lineItemId, 'unit' => $unit],
+                    $attributes
+                );
+
+                if (! $delivery->wasRecentlyCreated) {
+                    continue;
+                }
+
+                if ($unitReason === null) {
+                    $created++;
+
+                    continue;
+                }
+
+                $held++;
             }
+        }
+
+        // One digest per order, however many units are held.
+        if ($held > 0) {
+            SendCampaignReviewEntryDigestJob::dispatch($orderId)
+                ->onConnection(config('campaign_email.queue.connection'))
+                ->onQueue(config('campaign_email.queue.mail'));
+
+            SyncCampaignOrderReviewTagJob::dispatch($orderId)
+                ->onConnection(config('campaign_email.queue.connection'))
+                ->onQueue(config('campaign_email.queue.mail'));
         }
 
         Log::channel('shopify_webhooks')->info('Campaign webhook processed', [
             'event_id' => $event->id,
             'order_id' => $orderId,
             'created' => $created,
-            'failed' => $failed,
+            'held_for_review' => $held,
             'scheduled_at' => $scheduledAt?->toIso8601String(),
             'same_day' => $sameDay,
         ]);
@@ -201,14 +238,69 @@ class CampaignOrderPaidHandler implements ShopifyWebhookHandlerInterface
     }
 
     /**
-     * Resolve a line item to its (campaign, product) pairing, or a specific
-     * fail-safe reason. Never guesses: a campaign-linked product with no
-     * resolvable `_campaign_key` fails rather than picking one of its
+     * Decide where a Vip line stands: the resolved pairing (when there is one)
+     * and the Needs Review reason (null when the line can send).
+     *
+     * A missing customer email takes priority as the reason, but the pairing is
+     * still resolved so the admin only has to add the email.
+     *
+     * @param  array<string,mixed>  $line
+     * @param  Collection<int,CampaignProduct>  $candidates
+     * @return array{0: ?CampaignProduct, 1: ?NeedsReviewReason, 2: array<string,mixed>}
+     */
+    private function classify(array $line, Collection $candidates, bool $isVip, bool $isReadingProduct, bool $hasEmail): array
+    {
+        if ($isReadingProduct) {
+            [$campaignProduct, $reason, $context] = [null, NeedsReviewReason::AmbiguousProduct, []];
+        } elseif (! $isVip) {
+            [$campaignProduct, $reason, $context] = [null, NeedsReviewReason::NotVipProduct, []];
+        } else {
+            [$campaignProduct, $reason, $context] = $this->resolvePairing($line, $candidates);
+        }
+
+        if (! $hasEmail) {
+            $reason = NeedsReviewReason::CustomerEmailMissing;
+        }
+
+        return [$campaignProduct, $reason, $context];
+    }
+
+    /**
+     * The customer's earlier delivery for this Campaign Product, in any state
+     * except cancelled (a refunded first purchase never delivered, so a re-buy
+     * is legitimate). Customer means the same email, case-insensitively.
+     */
+    private function earlierDelivery(string $customerEmail, int $campaignProductId): ?CampaignDelivery
+    {
+        return CampaignDelivery::query()
+            ->where('campaign_product_id', $campaignProductId)
+            ->whereRaw('LOWER(customer_email) = ?', [strtolower(trim($customerEmail))])
+            ->where('status', '!=', CampaignDelivery::STATUS_CANCELLED)
+            ->orderBy('id')
+            ->first();
+    }
+
+    /**
+     * Unit 1 of an order line, the delivery every further unit repeats.
+     */
+    private function firstUnitOfLine(int $lineItemId): ?CampaignDelivery
+    {
+        return CampaignDelivery::query()
+            ->where('shopify_line_item_id', $lineItemId)
+            ->where('unit', 1)
+            ->where('status', '!=', CampaignDelivery::STATUS_CANCELLED)
+            ->first();
+    }
+
+    /**
+     * Resolve a Vip line to its (campaign, product) pairing, or the specific
+     * reason it cannot be resolved. Never guesses: a campaign-linked product
+     * with no resolvable `_campaign_key` is held rather than given one of its
      * candidate campaigns.
      *
      * @param  array<string,mixed>  $line
      * @param  Collection<int,CampaignProduct>  $candidates  every CampaignProduct row for this Shopify product, across all campaigns
-     * @return array{0: ?CampaignProduct, 1: ?string}
+     * @return array{0: ?CampaignProduct, 1: ?NeedsReviewReason, 2: array<string,mixed>}
      */
     private function resolvePairing(array $line, Collection $candidates): array
     {
@@ -221,27 +313,29 @@ class CampaignOrderPaidHandler implements ShopifyWebhookHandlerInterface
         }
 
         if (! $campaignKey) {
-            return [null, 'missing _campaign_key'];
+            return [null, NeedsReviewReason::CampaignKeyMissing, []];
         }
+
+        $context = ['key' => $campaignKey];
 
         $campaign = MarketingCampaign::where('campaign_key', $campaignKey)->first();
         if (! $campaign) {
-            return [null, "unknown campaign_key: {$campaignKey}"];
+            return [null, NeedsReviewReason::CampaignKeyUnknown, $context];
         }
 
         if ($campaign->status !== MarketingCampaign::STATUS_ACTIVE) {
-            return [null, "campaign not active: {$campaignKey}"];
+            return [null, NeedsReviewReason::CampaignInactive, $context];
         }
 
         $campaignProduct = $candidates->firstWhere('marketing_campaign_id', $campaign->id);
         if (! $campaignProduct) {
-            return [null, "no campaign product for pairing: {$campaignKey}"];
+            return [null, NeedsReviewReason::ProductNotLinked, $context];
         }
 
         if (! $campaignProduct->response) {
-            return [$campaignProduct, 'no response generated for pairing'];
+            return [$campaignProduct, NeedsReviewReason::ResponseMissing, $context];
         }
 
-        return [$campaignProduct, null];
+        return [$campaignProduct, null, $context];
     }
 }

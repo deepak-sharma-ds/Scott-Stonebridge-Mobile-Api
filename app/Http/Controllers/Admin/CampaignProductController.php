@@ -12,6 +12,7 @@ use App\Models\CampaignProduct;
 use App\Models\CampaignProductResponse;
 use App\Models\MarketingCampaign;
 use App\Models\UnlistedProduct;
+use App\Services\CampaignEmail\CampaignCoverageService;
 use App\Services\CampaignEmail\CampaignProductCatalogService;
 use App\Services\CampaignEmail\CampaignResponseGenerationService;
 use App\Support\SafeHtml;
@@ -21,6 +22,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
 use Throwable;
 
 class CampaignProductController extends Controller
@@ -29,7 +31,8 @@ class CampaignProductController extends Controller
 
     public function __construct(
         private readonly CampaignResponseGenerationService $generation,
-        private readonly CampaignProductCatalogService $catalog
+        private readonly CampaignProductCatalogService $catalog,
+        private readonly CampaignCoverageService $coverage
     ) {}
 
     /**
@@ -70,12 +73,21 @@ class CampaignProductController extends Controller
 
         return redirect()
             ->route('admin.marketing-campaigns.show', $marketingCampaign)
-            ->with('success', 'Product linked to campaign.');
+            ->with('success', 'Product linked to campaign.')
+            ->with('coverage_warnings', $this->coverage->warningsForLinkedProduct($marketingCampaign, (int) $data['shopify_product_id']));
     }
 
     public function destroy(MarketingCampaign $marketingCampaign, CampaignProduct $campaignProduct): RedirectResponse
     {
         abort_unless($campaignProduct->marketing_campaign_id === $marketingCampaign->id, 404);
+
+        $open = CampaignDelivery::open()->where('campaign_product_id', $campaignProduct->id)->count();
+
+        if ($open > 0) {
+            return redirect()
+                ->route('admin.marketing-campaigns.show', $marketingCampaign)
+                ->with('error', "Cannot unlink this product: {$open} ".Str::plural('delivery', $open).' still open (pending, sending or Needs Review). Send, cancel or resolve them first.');
+        }
 
         $campaignProduct->delete();
 

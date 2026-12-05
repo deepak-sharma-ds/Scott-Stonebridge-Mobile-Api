@@ -11,6 +11,7 @@ use App\Models\CampaignProduct;
 use App\Models\CampaignProductResponse;
 use App\Models\MarketingCampaign;
 use App\Services\CampaignEmail\CampaignDeliveryLifecycle;
+use App\Services\CampaignEmail\CampaignOrderStatusService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Queue;
@@ -20,6 +21,14 @@ use Tests\TestCase;
 class CampaignDeliveryLifecycleTest extends TestCase
 {
     use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // The live Shopify order check has its own tests; here the order is fine.
+        $this->mock(CampaignOrderStatusService::class)->shouldReceive('blockReason')->andReturn(null);
+    }
 
     private function lifecycle(): CampaignDeliveryLifecycle
     {

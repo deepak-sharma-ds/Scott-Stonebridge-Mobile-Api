@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Admin;
 
+use App\Enums\NeedsReviewReason;
 use App\Mail\CampaignEmailMail;
 use App\Models\CampaignDelivery;
 use App\Models\CampaignProduct;
@@ -9,6 +10,7 @@ use App\Models\CampaignProductResponse;
 use App\Models\MarketingCampaign;
 use App\Models\UnlistedProduct;
 use App\Models\User;
+use App\Services\CampaignEmail\CampaignDeliveryLifecycle;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Mail;
 use OpenAI\Laravel\Facades\OpenAI;
@@ -881,6 +883,93 @@ class MarketingCampaignControllerTest extends TestCase
 
         $response->assertRedirect(route('admin.marketing-campaigns.show', $campaign));
         $this->assertDatabaseMissing('campaign_products', ['id' => $campaignProduct->id]);
+    }
+
+    private function campaignWithDelivery(string $status): array
+    {
+        $campaign = MarketingCampaign::create(['campaign_key' => 'campaign-open', 'name' => 'Open', 'status' => MarketingCampaign::STATUS_ACTIVE]);
+        $campaignProduct = CampaignProduct::create(['marketing_campaign_id' => $campaign->id, 'shopify_product_id' => 111]);
+        $delivery = CampaignDelivery::create([
+            'shopify_order_id' => 9001,
+            'shopify_line_item_id' => 501,
+            'campaign_product_id' => $campaignProduct->id,
+            'customer_email' => 'buyer@example.com',
+            'status' => $status,
+            'scheduled_at' => now()->addDay(),
+        ]);
+
+        return [$campaign, $campaignProduct, $delivery];
+    }
+
+    public function test_unlink_and_delete_are_refused_while_deliveries_are_open(): void
+    {
+        foreach ([CampaignDelivery::STATUS_PENDING, CampaignDelivery::STATUS_SENDING, CampaignDelivery::STATUS_NEEDS_REVIEW] as $status) {
+            [$campaign, $campaignProduct] = $this->campaignWithDelivery($status);
+            $admin = User::factory()->create();
+
+            $this->actingAs($admin)
+                ->delete(route('admin.marketing-campaigns.products.destroy', [$campaign, $campaignProduct]))
+                ->assertSessionHas('error', fn ($m) => str_contains($m, '1 delivery still open'));
+
+            $this->actingAs($admin)
+                ->delete(route('admin.marketing-campaigns.destroy', $campaign))
+                ->assertSessionHas('error', fn ($m) => str_contains($m, '1 delivery still open'));
+
+            $this->assertDatabaseHas('campaign_products', ['id' => $campaignProduct->id]);
+            $this->assertDatabaseHas('marketing_campaigns', ['id' => $campaign->id]);
+
+            CampaignDelivery::query()->delete();
+            $campaignProduct->delete();
+            $campaign->delete();
+        }
+    }
+
+    public function test_unlink_and_delete_succeed_once_every_delivery_is_resolved(): void
+    {
+        [$campaign, $campaignProduct] = $this->campaignWithDelivery(CampaignDelivery::STATUS_SENT);
+        CampaignDelivery::create([
+            'shopify_order_id' => 9002,
+            'shopify_line_item_id' => 502,
+            'campaign_product_id' => $campaignProduct->id,
+            'customer_email' => 'b@example.com',
+            'status' => CampaignDelivery::STATUS_CANCELLED,
+        ]);
+        CampaignDelivery::create([
+            'shopify_order_id' => 9003,
+            'shopify_line_item_id' => 503,
+            'campaign_product_id' => $campaignProduct->id,
+            'customer_email' => 'c@example.com',
+            'status' => CampaignDelivery::STATUS_FAILED,
+        ]);
+        $admin = User::factory()->create();
+
+        $this->actingAs($admin)
+            ->delete(route('admin.marketing-campaigns.products.destroy', [$campaign, $campaignProduct]))
+            ->assertSessionHas('success');
+        $this->assertDatabaseMissing('campaign_products', ['id' => $campaignProduct->id]);
+
+        $this->actingAs($admin)
+            ->delete(route('admin.marketing-campaigns.destroy', $campaign))
+            ->assertSessionHas('success');
+        $this->assertDatabaseMissing('marketing_campaigns', ['id' => $campaign->id]);
+    }
+
+    public function test_a_pending_delivery_with_a_missing_pairing_is_listed_in_needs_review_not_skipped(): void
+    {
+        $delivery = CampaignDelivery::create([
+            'shopify_order_id' => 9001,
+            'shopify_line_item_id' => 501,
+            'campaign_product_id' => null,
+            'customer_email' => 'buyer@example.com',
+            'status' => CampaignDelivery::STATUS_PENDING,
+            'scheduled_at' => now()->subHour(),
+        ]);
+
+        app(CampaignDeliveryLifecycle::class)->dispatchDue();
+
+        $delivery->refresh();
+        $this->assertSame(CampaignDelivery::STATUS_NEEDS_REVIEW, $delivery->status);
+        $this->assertSame(NeedsReviewReason::ProductNotLinked, $delivery->review_reason);
     }
 
     public function test_preview_campaign_product_requires_authentication(): void

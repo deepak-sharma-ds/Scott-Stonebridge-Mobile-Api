@@ -31,7 +31,7 @@ class OrderFulfillmentService extends BaseService implements OrderFulfillmentSer
      *
      * @throws ShopifyApiException
      */
-    public function fulfillLineItems(int $shopifyOrderId, array $lineItemIds, bool $notifyCustomer = false): array
+    public function fulfillLineItems(int $shopifyOrderId, array $lineItemIds, bool $notifyCustomer = false, ?int $quantity = null): array
     {
         $this->logPerformanceStart('fulfillLineItems');
 
@@ -53,7 +53,7 @@ class OrderFulfillmentService extends BaseService implements OrderFulfillmentSer
                 'id' => "gid://shopify/Order/{$shopifyOrderId}",
             ]);
 
-            $payload = $this->buildLineItemsPayload($response, $targets);
+            $payload = $this->buildLineItemsPayload($response, $targets, $quantity);
 
             // Nothing open to fulfill for these line items (already fulfilled,
             // cancelled, or not present): idempotent no-op.
@@ -108,9 +108,10 @@ class OrderFulfillmentService extends BaseService implements OrderFulfillmentSer
      * order line items that belong to the target order line items.
      *
      * @param  array<string,bool>  $targets  Set of target line-item GIDs
+     * @param  int|null  $quantity  Units to fulfil per line item (capped at what remains); null = all remaining
      * @return array<int,array{fulfillmentOrderId:string,fulfillmentOrderLineItems:array<int,array{id:string,quantity:int}>}>
      */
-    private function buildLineItemsPayload(array $response, array $targets): array
+    private function buildLineItemsPayload(array $response, array $targets, ?int $quantity = null): array
     {
         $fulfillmentOrders = $response['data']['order']['fulfillmentOrders']['edges'] ?? [];
 
@@ -139,7 +140,7 @@ class OrderFulfillmentService extends BaseService implements OrderFulfillmentSer
 
                 $items[] = [
                     'id' => $li['id'],
-                    'quantity' => $remaining,
+                    'quantity' => $quantity === null ? $remaining : min($remaining, max(1, $quantity)),
                 ];
             }
 

@@ -8,6 +8,7 @@ use App\Contracts\Shopify\ShopifyWebhookHandlerInterface;
 use App\Models\CampaignDelivery;
 use App\Models\CampaignProduct;
 use App\Models\ShopifyWebhookEvent;
+use App\Models\UnlistedProduct;
 use App\Services\CampaignEmail\CampaignDeliveryLifecycle;
 use App\Services\Shopify\Webhooks\WebhookOutcome;
 use Illuminate\Support\Facades\Log;
@@ -38,20 +39,22 @@ class CampaignOrderCancelledHandler implements ShopifyWebhookHandlerInterface
             return WebhookOutcome::ignored('cancel_disabled');
         }
 
-        $lineItemIds = null;
-
         if ($isRefund) {
-            $lineItemIds = $this->refundedLineItemIds($payload);
+            $refunded = $this->refundedQuantities($payload);
 
-            if (empty($lineItemIds)) {
+            if (empty($refunded)) {
                 return WebhookOutcome::ignored('no_refunded_line_items');
             }
-        }
 
-        $cancelled = $this->lifecycle->cancelForOrder($orderId, $lineItemIds);
+            $this->assertRefundedDeliveriesExist($payload, $orderId);
 
-        if ($cancelled === 0 && ! $isRefund) {
-            $this->assertDeliveriesNotPending($payload, $orderId);
+            $cancelled = $this->lifecycle->applyRefund($orderId, $refunded);
+        } else {
+            $cancelled = $this->lifecycle->cancelForOrder($orderId);
+
+            if ($cancelled === 0) {
+                $this->assertDeliveriesNotPending($payload, $orderId);
+            }
         }
 
         Log::channel('shopify_webhooks')->info('Campaign deliveries cancelled', [
@@ -90,21 +93,59 @@ class CampaignOrderCancelledHandler implements ShopifyWebhookHandlerInterface
     }
 
     /**
-     * Collect the refunded order line-item ids from a refunds/create payload.
+     * A refund that arrives before orders/paid was processed would otherwise
+     * be lost. When a refunded line is a Campaign Product but the order has no
+     * deliveries yet, throw so the inbox retries until they exist.
      *
      * @param  array<string,mixed>  $payload
-     * @return array<int,int>
      */
-    private function refundedLineItemIds(array $payload): array
+    private function assertRefundedDeliveriesExist(array $payload, int $orderId): void
+    {
+        $refund = $payload['refund'] ?? $payload;
+
+        $productIds = collect((array) ($refund['refund_line_items'] ?? []))
+            ->map(fn ($line) => (int) ($line['line_item']['product_id'] ?? 0))
+            ->filter()
+            ->all();
+
+        // Vip lines count even when unpaired: they are held in Needs Review when
+        // the paid event is processed, and must see the refund then.
+        $isCampaignLine = $productIds !== [] && (
+            CampaignProduct::whereIn('shopify_product_id', $productIds)->exists()
+            || UnlistedProduct::vip()->whereIn('shopify_product_id', $productIds)->exists()
+        );
+
+        if (! $isCampaignLine) {
+            return;
+        }
+
+        if (! CampaignDelivery::where('shopify_order_id', $orderId)->exists()) {
+            throw new RuntimeException("Order {$orderId} was refunded before its orders/paid event was processed; retrying.");
+        }
+    }
+
+    /**
+     * Units refunded per order line item in a refunds/create payload.
+     *
+     * @param  array<string,mixed>  $payload
+     * @return array<int,int> line item id => quantity
+     */
+    private function refundedQuantities(array $payload): array
     {
         $refund = $payload['refund'] ?? $payload;
         $lines = $refund['refund_line_items'] ?? $payload['refund_line_items'] ?? [];
+        $quantities = [];
 
-        return collect($lines)
-            ->map(fn ($line) => (int) ($line['line_item_id'] ?? ($line['line_item']['id'] ?? 0)))
-            ->filter()
-            ->unique()
-            ->values()
-            ->all();
+        foreach ($lines as $line) {
+            $lineItemId = (int) ($line['line_item_id'] ?? ($line['line_item']['id'] ?? 0));
+
+            if ($lineItemId === 0) {
+                continue;
+            }
+
+            $quantities[$lineItemId] = ($quantities[$lineItemId] ?? 0) + max(1, (int) ($line['quantity'] ?? 1));
+        }
+
+        return $quantities;
     }
 }

@@ -20,9 +20,10 @@ interface OrderFulfillmentServiceInterface
      * @param  int  $shopifyOrderId  Numeric Shopify order id
      * @param  array<int,int>  $lineItemIds  Numeric Shopify order line-item ids to fulfill
      * @param  bool  $notifyCustomer  Whether Shopify sends its own shipping notification
+     * @param  int|null  $quantity  Units to fulfil per line item; null fulfils everything still open. Never more than remains.
      * @return array{fulfilled:bool,fulfillment_id:?string,status:?string}
      *
      * @throws ShopifyApiException
      */
-    public function fulfillLineItems(int $shopifyOrderId, array $lineItemIds, bool $notifyCustomer = false): array;
+    public function fulfillLineItems(int $shopifyOrderId, array $lineItemIds, bool $notifyCustomer = false, ?int $quantity = null): array;
 }

@@ -7,6 +7,7 @@ use App\Http\Requests\ShopifyApp\FunnelDraftRequest;
 use App\Http\Requests\ShopifyApp\FunnelRequest;
 use App\Models\Funnels\Funnel;
 use App\Models\Funnels\FunnelItem;
+use App\Services\CampaignEmail\CampaignCoverageService;
 use App\Services\Funnels\FunnelAnalyticsService;
 use App\Services\Funnels\FunnelDefaults;
 use App\Services\Funnels\FunnelService;
@@ -26,6 +27,7 @@ class FunnelApiController extends Controller
         protected FunnelService $funnels,
         protected FunnelSyncService $sync,
         protected FunnelAnalyticsService $analytics,
+        protected CampaignCoverageService $coverage,
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -132,7 +134,7 @@ class FunnelApiController extends Controller
 
         return response()->json([
             'errors' => $prepared['errors'],
-            'warnings' => $prepared['warnings'],
+            'warnings' => array_merge($prepared['warnings'], $this->coverageWarnings($prepared['items'], $data['trigger'] ?? null)),
             'totals' => $prepared['totals'],
             // Size of the bundle discount's config against its limit (bytes is null when none is published).
             'function_config_bytes' => $prepared['function_config']['bytes'],
@@ -251,6 +253,8 @@ class FunnelApiController extends Controller
 
         $funnel = $this->funnels->save($funnel, $data, $prepared);
 
+        $prepared['warnings'] = array_merge($prepared['warnings'], $this->coverageWarnings($prepared['items'], $data['trigger'] ?? null));
+
         try {
             $this->sync->sync($funnel, $funnel->wasRecentlyCreated ? 'create' : 'update');
         } catch (Throwable $e) {
@@ -263,6 +267,18 @@ class FunnelApiController extends Controller
         }
 
         return $this->ok($funnel, $funnel->isActive() ? 'Funnel saved and live.' : 'Funnel saved.', $prepared['warnings']);
+    }
+
+    /**
+     * Non-blocking Coverage Gap warnings: Vip products paired with products the campaign does not cover.
+     *
+     * @param  array<int, array<string, mixed>>  $items
+     * @param  array<string, mixed>|null  $trigger
+     * @return array<int, string>
+     */
+    protected function coverageWarnings(array $items, ?array $trigger): array
+    {
+        return $this->coverage->warningsForProducts($this->coverage->funnelProductIds($items, $trigger));
     }
 
     /**
@@ -363,6 +379,7 @@ class FunnelApiController extends Controller
             'design' => FunnelDefaults::merge('design', $f->design),
             'translations' => FunnelDefaults::merge('translations', $f->translations),
             'discounts' => $this->checkoutLabels($f),
+            'coverage_warnings' => $this->coverageWarnings($f->items->all(), $f->trigger),
             'last_synced_at' => $f->last_synced_at?->toIso8601String(),
             'last_sync_error' => $f->last_sync_error,
             'review_reason' => $f->review_reason,

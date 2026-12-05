@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Webhook;
 
+use App\Enums\NeedsReviewReason;
 use App\Jobs\EmailReading\NotifyReadingFailureJob;
 use App\Jobs\EmailReading\ProcessEmailReadingOrderJob;
 use App\Jobs\Shopify\ProcessShopifyWebhookEventJob;
@@ -321,8 +322,8 @@ class WebhookInboxTest extends TestCase
         $this->postJson(route('webhook.shopify.campaign'), $this->order([$line]))->assertOk();
 
         $delivery = CampaignDelivery::where('shopify_line_item_id', 502)->firstOrFail();
-        $this->assertSame(CampaignDelivery::STATUS_FAILED, $delivery->status);
-        $this->assertStringContainsString('not vip-tagged', (string) $delivery->error_message);
+        $this->assertSame(CampaignDelivery::STATUS_NEEDS_REVIEW, $delivery->status);
+        $this->assertSame(NeedsReviewReason::NotVipProduct, $delivery->review_reason);
     }
 
     public function test_the_campaign_flow_refuses_a_product_that_is_also_an_automation_enabled_reading_product(): void
@@ -337,8 +338,8 @@ class WebhookInboxTest extends TestCase
         $this->postJson(route('webhook.shopify.campaign'), $this->order([$line]))->assertOk();
 
         $delivery = CampaignDelivery::where('shopify_line_item_id', 502)->firstOrFail();
-        $this->assertSame(CampaignDelivery::STATUS_FAILED, $delivery->status);
-        $this->assertStringContainsString('both a Campaign Product and a Reading Product', (string) $delivery->error_message);
+        $this->assertSame(CampaignDelivery::STATUS_NEEDS_REVIEW, $delivery->status);
+        $this->assertSame(NeedsReviewReason::AmbiguousProduct, $delivery->review_reason);
     }
 
     // ---- HMAC is optional and off by default for BOTH modules ----
