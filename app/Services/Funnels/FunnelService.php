@@ -83,7 +83,8 @@ class FunnelService
             if ($type === FunnelItem::PERCENTAGE && ($value <= 0 || $value >= 100)) {
                 $errors[] = "{$label}: the percentage discount must be between 0 and 100.";
             }
-            // A fixed amount is taken off the product's line in the bundle (all its units together).
+            // A fixed amount is taken off the product's line in the bundle (its bundle quantity together, once per
+            // bundle). A percentage is off every unit of the line, so it needs no per-quantity check.
             if ($type === FunnelItem::FIXED && ($value <= 0 || $value >= $price * max(1, $quantity))) {
                 $errors[] = $quantity > 1
                     ? sprintf('%s: the fixed discount must be more than 0 and less than %s (%d × %s).', $label, number_format($price * $quantity, 2), $quantity, number_format($price, 2))
