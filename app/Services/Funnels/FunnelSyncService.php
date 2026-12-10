@@ -2,12 +2,15 @@
 
 namespace App\Services\Funnels;
 
+use App\Jobs\Funnels\SyncFunnelRulesJob;
 use App\Models\Bundles\BundleSyncLog;
 use App\Models\Funnels\Funnel;
 use App\Models\Funnels\FunnelItem;
 use App\Services\Bundles\Gid;
 use App\Services\Bundles\ShopifyAdminClient;
 use App\Services\Bundles\ShopifyApiException;
+use Closure;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Throwable;
 
@@ -31,13 +34,25 @@ class FunnelSyncService
 
     protected array $steps = [];
 
-    public function __construct(protected ShopifyAdminClient $client, protected FunnelService $funnels) {}
+    public function __construct(
+        protected ShopifyAdminClient $client,
+        protected FunnelService $funnels,
+        protected VariantRuleSync $rules,
+        protected SharedDiscountService $sharedDiscounts,
+    ) {}
 
     /**
-     * Recreate the funnel's discounts and republish the storefront config.
+     * Recreate the funnel's discounts and republish the storefront config. In the shared discount mode (ADR 0032)
+     * there is no discount of its own: the funnel's Variant Rules are written instead (see syncRules()).
      */
     public function sync(Funnel $funnel, string $operation = 'sync'): void
     {
+        if (FunnelDefaults::sharedDiscountMode()) {
+            SyncFunnelRulesJob::dispatch($funnel->id, $operation);
+
+            return;
+        }
+
         $this->run($funnel, $operation, function () use ($funnel) {
             $funnel->loadMissing('items');
             if ($funnel->isActive() && config('bundles.discount_mode', 'function') === 'function') {
@@ -58,10 +73,66 @@ class FunnelSyncService
      */
     public function remove(Funnel $funnel): void
     {
+        if (FunnelDefaults::sharedDiscountMode()) {
+            SyncFunnelRulesJob::dispatch($funnel->id, 'delete');
+
+            return;
+        }
+
         $this->run($funnel, 'delete', function () use ($funnel) {
             $this->deleteDiscounts($funnel);
             $this->publishConfig(excludeId: $funnel->id);
         }, markSynced: false);
+    }
+
+    /**
+     * Shared discount mode: write the funnel's Variant Rules to its variants and republish the storefront config.
+     * Runs one at a time per shop; the lock covers reading the database through the last write, so two funnels that
+     * share a variant can never overwrite each other with a stale list. Called by SyncFunnelRulesJob.
+     *
+     * @throws ShopifyApiException when the lock can't be had in time, or Shopify refuses a write
+     */
+    public function syncRules(Funnel $funnel, string $operation): void
+    {
+        $deleting = $operation === 'delete';
+
+        try {
+            Cache::lock($this->ruleLockName(), 300)->block(max(0, (int) config('bundles.funnel.rule_sync_lock_wait', 60)), function () use ($funnel, $operation, $deleting) {
+                $this->run($funnel, $operation, function () use ($funnel, $deleting) {
+                    $funnel->loadMissing('items');
+                    // The class's discount comes first: a funnel never has rules for a class that has no discount.
+                    if (! $deleting && $funnel->isActive() && $funnel->items->contains(fn ($i) => $i->discount_type !== FunnelItem::NONE)) {
+                        $combineClass = VariantRuleBuilder::combineClass(FunnelDefaults::merge('settings', $funnel->settings));
+                        $this->sharedDiscounts->ensure($combineClass);
+                        $this->step('Shared bundle discount ready: '.SharedDiscountService::title($combineClass));
+                    }
+
+                    $this->rules->write($funnel, $deleting, $this->moneyFormatter(), fn (string $message) => $this->step($message));
+                    // Last, and only when every write succeeded: the widget must not offer a discount that is not ready.
+                    $this->publishConfig(excludeId: $deleting ? $funnel->id : null);
+                }, markSynced: ! $deleting);
+            });
+        } catch (LockTimeoutException) {
+            throw new ShopifyApiException('Another funnel is syncing to Shopify. Try again in a moment.');
+        }
+    }
+
+    /**
+     * The lock that serializes rule syncs of this shop.
+     */
+    public function ruleLockName(): string
+    {
+        return 'funnels:rules:'.md5($this->client->credentials()->shopDomain());
+    }
+
+    /**
+     * Formats a fixed amount in the shop currency, as the discount labels show it.
+     *
+     * @return Closure(float): string
+     */
+    public function moneyFormatter(): Closure
+    {
+        return fn (float $amount): string => $this->money($amount);
     }
 
     /**
@@ -256,6 +327,16 @@ class FunnelSyncService
         }
 
         return $data['discountAutomaticBasicCreate']['automaticDiscountNode']['id'];
+    }
+
+    /**
+     * Remove the funnel's own per-funnel discounts (the cutover to the shared discounts). Only ids recorded on the
+     * funnel are touched.
+     */
+    public function removeLegacyDiscounts(Funnel $funnel): void
+    {
+        $this->steps = [];
+        $this->deleteDiscounts($funnel);
     }
 
     protected function deleteDiscounts(Funnel $funnel): void

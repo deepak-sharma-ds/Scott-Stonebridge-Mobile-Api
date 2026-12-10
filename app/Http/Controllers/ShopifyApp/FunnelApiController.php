@@ -154,7 +154,7 @@ class FunnelApiController extends Controller
         $status = $request->validate(['status' => ['required', 'in:active,inactive']])['status'];
 
         if ($status === Funnel::ACTIVE) {
-            $prepared = $this->funnels->prepare($this->inputFrom($funnel));
+            $prepared = $this->funnels->prepare($this->inputFrom($funnel) + ['status' => Funnel::ACTIVE], $funnel->id);
             if ($prepared['errors']) {
                 return $this->fail('This funnel needs changes before it can be resumed.', 422, $prepared['errors']);
             }
@@ -167,6 +167,7 @@ class FunnelApiController extends Controller
             $this->sync->sync($funnel->fresh('items'), $status === Funnel::ACTIVE ? 'activate' : 'deactivate');
         } catch (Throwable $e) {
             $funnel->update(['status' => $previous]);
+            $this->restoreRules($funnel);
 
             return $this->fail('Shopify sync failed: '.$this->message($e), 502);
         }
@@ -239,7 +240,7 @@ class FunnelApiController extends Controller
         $data = $request->funnelData();
 
         try {
-            $prepared = $this->funnels->prepare($data);
+            $prepared = $this->funnels->prepare($data, $funnel?->id);
         } catch (Throwable $e) {
             return $this->fail('Could not load products from Shopify: '.$this->message($e), 502);
         }
@@ -266,6 +267,24 @@ class FunnelApiController extends Controller
     }
 
     /**
+     * Shared discount mode: a status change that failed half-way may have written rules for the status the funnel no
+     * longer has. Write the rules again for the restored status; if that fails too the funnel stays marked failed and
+     * "Sync to Shopify" repairs it.
+     */
+    protected function restoreRules(Funnel $funnel): void
+    {
+        if (! FunnelDefaults::sharedDiscountMode()) {
+            return;
+        }
+
+        try {
+            $this->sync->sync($funnel->fresh('items'), 'rollback');
+        } catch (Throwable) {
+            // Left as failed on purpose; the original error is what the caller reports.
+        }
+    }
+
+    /**
      * Current funnel as validation input (used before activating).
      */
     protected function inputFrom(Funnel $funnel): array
@@ -279,6 +298,7 @@ class FunnelApiController extends Controller
             'trigger' => $funnel->trigger,
             'placements' => $funnel->placements,
             'settings' => $funnel->settings,
+            'translations' => $funnel->translations,
         ];
     }
 
@@ -311,7 +331,7 @@ class FunnelApiController extends Controller
      */
     protected function checkoutLabels(Funnel $f): array
     {
-        if (config('bundles.discount_mode', 'function') !== 'function') {
+        if (! FunnelDefaults::functionDiscountMode()) {
             return array_map(fn ($g) => [
                 'title' => $this->sync->discountTitle($f, $g['type'], $g['value']),
                 'items' => count($g['items']),
