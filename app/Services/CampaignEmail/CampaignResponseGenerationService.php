@@ -9,6 +9,7 @@ use App\Models\CampaignProductResponse;
 use App\Support\GeneratedBodyValidationResult;
 use App\Support\GeneratedBodyValidator;
 use App\Support\MarkdownMailBody;
+use App\Support\OpenAiChatParams;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\Log;
@@ -115,7 +116,7 @@ class CampaignResponseGenerationService
      */
     private function complete(string $system, string $user, string $model, int $maxTokens): array
     {
-        $response = OpenAI::chat()->create([
+        $response = OpenAI::chat()->create(OpenAiChatParams::adapt([
             'model' => $model,
             'messages' => [
                 ['role' => 'system', 'content' => $system],
@@ -123,7 +124,7 @@ class CampaignResponseGenerationService
             ],
             'temperature' => 0.7,
             'max_tokens' => $maxTokens,
-        ]);
+        ]));
 
         $choice = $response->choices[0] ?? null;
         $content = trim((string) ($choice->message->content ?? ''));

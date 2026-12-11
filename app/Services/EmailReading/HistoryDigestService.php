@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\EmailReading;
 
 use App\Models\EmailReadingDelivery;
+use App\Support\OpenAiChatParams;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 use OpenAI\Laravel\Facades\OpenAI;
@@ -152,7 +153,7 @@ class HistoryDigestService
     {
         $user = ($productName !== '' ? "Product: {$productName}\n\n" : '')."Reading:\n".mb_substr($reading, 0, self::MAX_SOURCE_CHARS);
 
-        $response = OpenAI::chat()->create([
+        $response = OpenAI::chat()->create(OpenAiChatParams::adapt([
             'model' => (string) config('email_reading.history.digest.model', 'gpt-4.1-mini'),
             'messages' => [
                 ['role' => 'system', 'content' => (string) config('email_reading.history.digest.instructions')],
@@ -160,7 +161,7 @@ class HistoryDigestService
             ],
             'temperature' => 0.2,
             'max_tokens' => (int) config('email_reading.history.digest.max_tokens', 250),
-        ]);
+        ]));
 
         $digest = trim((string) ($response->choices[0]->message->content ?? ''));
 
