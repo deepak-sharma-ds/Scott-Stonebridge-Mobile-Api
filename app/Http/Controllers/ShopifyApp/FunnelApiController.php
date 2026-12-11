@@ -206,8 +206,9 @@ class FunnelApiController extends Controller
 
     public function destroy(Funnel $funnel): JsonResponse
     {
-        // A never-published draft has no discount and is not in the storefront config: nothing to undo in Shopify.
-        if (! ($funnel->isDraft() && empty($funnel->discount_ids))) {
+        // A never-published draft has no discount, no rules on any variant and is not in the storefront config:
+        // nothing to undo in Shopify.
+        if (! ($funnel->isDraft() && empty($funnel->discount_ids) && empty($funnel->synced_variant_ids))) {
             try {
                 $this->sync->remove($funnel);
             } catch (Throwable $e) {

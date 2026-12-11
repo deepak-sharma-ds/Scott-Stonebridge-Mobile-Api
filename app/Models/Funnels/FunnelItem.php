@@ -44,9 +44,9 @@ class FunnelItem extends Model
 
     /**
      * Price of one unit after the bundle discount (never below 0). A percentage is off every unit of the line, however
-     * many the cart holds (the Discount Function applies it that way); a fixed amount is off the product's line in
-     * the bundle (its bundle quantity together, once per complete bundle), so per unit it is amount / bundle
-     * quantity and units above the bundle quantity get no fixed discount.
+     * many the cart holds (the Discount Function applies it that way); a fixed amount is for the product's bundle
+     * quantity together, so per unit it is amount / bundle quantity. The Function takes that same amount off every
+     * unit of the line, so above the bundle quantity the saving grows with the quantity, at the same rate per unit.
      */
     public static function discountedPrice(float $price, string $type, float $value, int $quantity = 1): float
     {

@@ -8,8 +8,9 @@ use App\Services\Bundles\ShopifyApiException;
 
 /**
  * The shared automatic discounts of the bundle Function (ADR 0032): at most one per Combine Class. Every active
- * funnel of a class has its rules on its variants; this discount runs them, always on, because each funnel's own
- * dates are checked by the Function.
+ * funnel of a class has its rules on its variants; this discount runs them, always on. A funnel's own start and end
+ * dates are not checked by the Function (it has no UTC clock): the backend keeps a funnel's rules off its variants
+ * outside its window (`funnels:sync-windows`).
  *
  * Callers hold the per-shop rule lock (FunnelSyncService::syncRules), so two syncs never create two discounts for
  * one class.

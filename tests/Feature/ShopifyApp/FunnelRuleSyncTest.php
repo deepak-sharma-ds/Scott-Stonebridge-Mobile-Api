@@ -292,6 +292,18 @@ class FunnelRuleSyncTest extends TestCase
         $this->assertNull(Funnel::find($a->id));
     }
 
+    public function test_deleting_a_funnel_that_has_rules_on_variants_removes_them_even_when_it_looks_like_a_draft(): void
+    {
+        $a = $this->funnel([[11, 1], [21, 2]]);
+        $this->sync($a, 'create');
+        Funnel::query()->whereKey($a->id)->update(['published_at' => null]);
+        Http::fake();
+
+        $this->api('DELETE', "/funnels/{$a->id}")->assertOk();
+
+        $this->assertEqualsCanonicalizing([self::variantId(11), self::variantId(21)], $this->deleted());
+    }
+
     public function test_syncs_of_the_same_shop_are_serialized_by_a_lock(): void
     {
         $funnel = $this->funnel([[11, 1], [21, 2]]);
