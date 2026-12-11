@@ -87,3 +87,11 @@ Route::middleware(['api', VerifyAppProxySignature::class, 'throttle:600,1'])
     ->group(function () {
         Route::post('/events', [ProxyController::class, 'events'])->name('events');
     });
+
+// Storefront feed (ADR 0033): the funnels that apply to a page, /apps/scott-bundles/funnels -> here
+Route::middleware(['api', VerifyAppProxySignature::class, 'throttle:bundle-feed'])
+    ->prefix('api/bundle-app/proxy')
+    ->name('shopify-app.proxy.')
+    ->group(function () {
+        Route::post('/funnels', [ProxyController::class, 'funnels'])->name('funnels');
+    });

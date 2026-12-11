@@ -154,19 +154,27 @@ class FunnelApiController extends Controller
         $status = $request->validate(['status' => ['required', 'in:active,inactive']])['status'];
 
         if ($status === Funnel::ACTIVE) {
-            $prepared = $this->funnels->prepare($this->inputFrom($funnel) + ['status' => Funnel::ACTIVE], $funnel->id);
+            try {
+                $prepared = $this->funnels->prepare($this->inputFrom($funnel) + ['status' => Funnel::ACTIVE], $funnel->id);
+            } catch (Throwable $e) {
+                return $this->fail('Could not load products from Shopify: '.$this->message($e), 502);
+            }
             if ($prepared['errors']) {
                 return $this->fail('This funnel needs changes before it can be resumed.', 422, $prepared['errors']);
             }
         }
 
         $previous = $funnel->status;
-        $funnel->update(['status' => $status]);
+        $previousPublishedAt = $funnel->published_at;
+        $previousDraftStep = $funnel->draft_step;
+        // Pending until the sync finishes: the hourly feed check leaves a funnel that is mid-sync alone.
+        $funnel->update(['status' => $status, 'sync_status' => 'pending']);
 
         try {
             $this->sync->sync($funnel->fresh('items'), $status === Funnel::ACTIVE ? 'activate' : 'deactivate');
         } catch (Throwable $e) {
-            $funnel->update(['status' => $previous]);
+            // A funnel that never went live goes back to being a draft, not a paused funnel.
+            $funnel->forceFill(['status' => $previous, 'published_at' => $previousPublishedAt, 'draft_step' => $previousDraftStep])->saveQuietly();
             $this->restoreRules($funnel);
 
             return $this->fail('Shopify sync failed: '.$this->message($e), 502);
@@ -193,6 +201,8 @@ class FunnelApiController extends Controller
     public function rename(Request $request, Funnel $funnel): JsonResponse
     {
         $funnel->update(['name' => trim($request->validate(['name' => ['required', 'string', 'max:255']])['name'])]);
+
+        $this->sync->refreshFeedEntry($funnel);
 
         return $this->ok($funnel, 'Funnel renamed.');
     }

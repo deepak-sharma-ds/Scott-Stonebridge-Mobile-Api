@@ -414,6 +414,16 @@ class AppServiceProvider extends ServiceProvider
             ];
         });
 
+        // Bundle funnel storefront feed (ADR 0033): per shopper address. The app proxy forwards the shopper's address in
+        // X-Forwarded-For; without it every shopper would share Shopify's address and one store would share one limit.
+        // The request is signed by Shopify before this runs, so the header cannot be forged by an outsider.
+        RateLimiter::for('bundle-feed', function (Request $request) {
+            $forwarded = trim(explode(',', (string) $request->header('X-Forwarded-For'))[0]);
+            $address = filter_var($forwarded, FILTER_VALIDATE_IP) ? $forwarded : $request->ip();
+
+            return Limit::perMinute((int) config('bundles.feed.rate_limit_per_minute', 300))->by('feed:'.$address);
+        });
+
         // Knowledge FAQ upsert — internal/admin endpoint, IP-bound.
         RateLimiter::for('ai-knowledge', fn (Request $request) => [
             Limit::perMinute($chatbotConfig->rateLimitKnowledgePerMinute())->by('know-ip:'.$request->ip()),

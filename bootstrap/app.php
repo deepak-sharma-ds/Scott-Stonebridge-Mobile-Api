@@ -59,6 +59,8 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->command('app:generate-availability')->dailyAt('01:00');
         // Funnel start/end dates: the rules are on the variants only while a funnel is live (ADR 0032).
         $schedule->command('funnels:sync-windows')->everyFiveMinutes()->withoutOverlapping();
+        // The storefront feed is kept in step by every sync; this repairs any publish that was missed (ADR 0033).
+        $schedule->command('funnels:publish-feed --check')->hourly()->withoutOverlapping();
     })
     ->withExceptions(function (Exceptions $exceptions) {
         //

@@ -3,6 +3,7 @@
 namespace Tests\Feature\ShopifyApp;
 
 use App\Models\Funnels\Funnel;
+use App\Models\Funnels\FunnelFeedEntry;
 use App\Services\Funnels\FunnelDefaults;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
@@ -67,10 +68,10 @@ class FunnelVariantDropdownFlowTest extends TestCase
      */
     protected function lastPublishedConfig(): array
     {
-        $requests = Http::recorded(fn (Request $r) => str_contains($r['query'] ?? '', 'metafieldsSet'));
-        $this->assertNotEmpty($requests, 'No storefront config was published.');
+        $entries = FunnelFeedEntry::query()->orderBy('funnel_id')->get();
+        $this->assertNotEmpty($entries, 'No funnel was published to the storefront feed.');
 
-        return json_decode($requests->last()[0]['variables']['metafields'][0]['value'], true);
+        return ['funnels' => $entries->pluck('payload')->all()];
     }
 
     /**
@@ -132,7 +133,6 @@ class FunnelVariantDropdownFlowTest extends TestCase
         $this->assertSame([11, 12, 13, 21], Funnel::findOrFail($id)->items->map(fn ($i) => (int) basename($i->variant_id))->all());
 
         $config = $this->lastPublishedConfig();
-        $this->assertSame(2, $config['v']);
         $this->assertSame('dropdown', $config['funnels'][0]['settings']['variant_selection']);
         $this->assertSame([[11, 12, 13], [21]], array_map(fn ($p) => array_column($p['variants'], 'variant_id'), $config['funnels'][0]['offer_products']));
         $this->assertSame([12, 21], array_column($config['funnels'][0]['offer_products'], 'default_variant_id'));
@@ -198,7 +198,6 @@ class FunnelVariantDropdownFlowTest extends TestCase
 
         $this->assertSame('separate', $funnel->fresh()->settings['variant_selection']);
         $config = $this->lastPublishedConfig();
-        $this->assertSame(2, $config['v']);
         $this->assertSame('separate', $config['funnels'][0]['settings']['variant_selection']);
         $this->assertCount(3, $config['funnels'][0]['offer_products']);
         $this->assertCount(3, $config['funnels'][0]['items']);
