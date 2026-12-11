@@ -90,6 +90,20 @@ return [
         'rule_sync_lock_wait' => (int) env('BUNDLE_RULE_SYNC_LOCK_WAIT', 60),
     ],
 
+    /*
+    | Storefront feed (ADR 0033): the proxy endpoint that serves the funnels of a page to the widget.
+    |  - rate_limit_per_minute: requests per shopper address per minute (the browser keeps its answer per session).
+    |  - max_body_bytes:       the largest request body accepted.
+    |  - warn_matches:         log a warning when more funnels than this match one page.
+    |  - warn_bytes:           log when a response is larger than this.
+    */
+    'feed' => [
+        'rate_limit_per_minute' => (int) env('BUNDLE_FEED_RATE_LIMIT', 300),
+        'max_body_bytes' => 65536,
+        'warn_matches' => 25,
+        'warn_bytes' => 200000,
+    ],
+
     'limits' => [
         'max_components' => 30,
         'max_quantity' => 99,

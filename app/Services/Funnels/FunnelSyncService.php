@@ -6,7 +6,6 @@ use App\Jobs\Funnels\SyncFunnelRulesJob;
 use App\Models\Bundles\BundleSyncLog;
 use App\Models\Funnels\Funnel;
 use App\Models\Funnels\FunnelItem;
-use App\Services\Bundles\Gid;
 use App\Services\Bundles\ShopifyAdminClient;
 use App\Services\Bundles\ShopifyApiException;
 use Closure;
@@ -21,14 +20,14 @@ use Throwable;
  *       (extensions/bundle-discount). Its metafield holds the funnel's products and discounts; the
  *       function discounts the bundle lines only when the whole bundle is in the cart.
  *     - native: Shopify basic automatic discounts, one per discount group ("minimum quantity" rule).
+ *     - shared: the funnel's Variant Rules (ADR 0032).
  *     Each bundle line shows a label like "BUNDLE OFFER 10% OFF" in the cart and at checkout.
- *  2. The storefront config (all live funnels) as an app-owned metafield, read by the theme blocks.
+ *  2. The Storefront Feed (ADR 0033), kept by FeedPublisher: hidden first (before discounts or rules come off),
+ *     shown last (after they are written), and hidden when a sync fails.
  */
 class FunnelSyncService
 {
     public const CONFIG_NAMESPACE = 'zymox_funnels';
-
-    public const CONFIG_KEY = 'config';
 
     public const FUNCTION_CONFIG_KEY = 'function-config';
 
@@ -39,10 +38,11 @@ class FunnelSyncService
         protected FunnelService $funnels,
         protected VariantRuleSync $rules,
         protected SharedDiscountService $sharedDiscounts,
+        protected FeedPublisher $feed,
     ) {}
 
     /**
-     * Recreate the funnel's discounts and republish the storefront config. In the shared discount mode (ADR 0032)
+     * Recreate the funnel's discounts and update the storefront feed. In the shared discount mode (ADR 0032)
      * there is no discount of its own: the funnel's Variant Rules are written instead (see syncRules()).
      */
     public function sync(Funnel $funnel, string $operation = 'sync'): void
@@ -58,18 +58,20 @@ class FunnelSyncService
             if ($funnel->isActive() && config('bundles.discount_mode', 'function') === 'function') {
                 $this->assertFunctionConfigFits($funnel);
             }
+            if (! $funnel->isActive()) {
+                $this->hideFromFeed($funnel);
+            }
             $this->deleteDiscounts($funnel);
 
             if ($funnel->isActive()) {
                 $this->createDiscounts($funnel);
+                $this->publishToFeed($funnel);
             }
-
-            $this->publishConfig();
         });
     }
 
     /**
-     * Remove the funnel's discounts (on delete) and republish without it.
+     * Remove the funnel's discounts (on delete) and take it out of the storefront feed.
      */
     public function remove(Funnel $funnel): void
     {
@@ -80,13 +82,13 @@ class FunnelSyncService
         }
 
         $this->run($funnel, 'delete', function () use ($funnel) {
+            $this->hideFromFeed($funnel);
             $this->deleteDiscounts($funnel);
-            $this->publishConfig(excludeId: $funnel->id);
         }, markSynced: false);
     }
 
     /**
-     * Shared discount mode: write the funnel's Variant Rules to its variants and republish the storefront config.
+     * Shared discount mode: write the funnel's Variant Rules to its variants and update the storefront feed.
      * Runs one at a time per shop; the lock covers reading the database through the last write, so two funnels that
      * share a variant can never overwrite each other with a stale list. Called by SyncFunnelRulesJob.
      *
@@ -100,6 +102,11 @@ class FunnelSyncService
             Cache::lock($this->ruleLockName(), 300)->block(max(0, (int) config('bundles.funnel.rule_sync_lock_wait', 60)), function () use ($funnel, $operation, $deleting) {
                 $this->run($funnel, $operation, function () use ($funnel, $deleting) {
                     $funnel->loadMissing('items');
+                    // Hide first: a paused or deleted funnel leaves the storefront before its rules come off.
+                    if ($deleting || ! $funnel->isActive()) {
+                        $this->hideFromFeed($funnel);
+                    }
+
                     // The class's discount comes first: a funnel never has rules for a class that has no discount.
                     if (! $deleting && $funnel->isActive() && $funnel->items->contains(fn ($i) => $i->discount_type !== FunnelItem::NONE)) {
                         $combineClass = VariantRuleBuilder::combineClass(FunnelDefaults::merge('settings', $funnel->settings));
@@ -108,8 +115,11 @@ class FunnelSyncService
                     }
 
                     $this->rules->write($funnel, $deleting, $this->moneyFormatter(), fn (string $message) => $this->step($message));
-                    // Last, and only when every write succeeded: the widget must not offer a discount that is not ready.
-                    $this->publishConfig(excludeId: $deleting ? $funnel->id : null);
+
+                    // Show last, and only when every write succeeded: the widget must not offer a discount that is not ready.
+                    if (! $deleting && $funnel->isActive()) {
+                        $this->publishToFeed($funnel);
+                    }
                 }, markSynced: ! $deleting);
             });
         } catch (LockTimeoutException) {
@@ -363,124 +373,35 @@ class FunnelSyncService
     }
 
     /**
-     * Write every active funnel to the app-owned metafield the storefront reads.
+     * Show the funnel on the storefront: publish its entry and tell the storefront the feed changed. A funnel that
+     * does not belong in the feed (no offer items) is hidden instead.
      */
-    public function publishConfig(?int $excludeId = null): void
+    protected function publishToFeed(Funnel $funnel): void
     {
-        $funnels = Funnel::with('items')
-            ->where('status', Funnel::ACTIVE)
-            ->when($excludeId, fn ($q) => $q->where('id', '!=', $excludeId))
-            ->orderBy('id')
-            ->get();
+        if ($this->feed->isPublishable($funnel)) {
+            $this->feed->publish($funnel);
+            $this->feed->touch();
+            $this->step('Storefront feed: funnel published');
 
-        $config = [
-            'v' => 2,
-            'currency' => $this->currency(),
-            'funnels' => $funnels->map(fn ($f) => $this->storefrontFunnel($f))->values()->all(),
-        ];
+            return;
+        }
 
-        $this->client->mutate('metafieldsSet', <<<'GQL'
-            mutation($metafields: [MetafieldsSetInput!]!) {
-                metafieldsSet(metafields: $metafields) { metafields { id } userErrors { field message } }
-            }
-        GQL, ['metafields' => [[
-            'ownerId' => $this->appInstallationId(),
-            'namespace' => self::CONFIG_NAMESPACE,
-            'key' => self::CONFIG_KEY,
-            'type' => 'json',
-            'value' => json_encode($config, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-        ]]]);
-
-        $this->step(sprintf(
-            'Storefront config published (%d active funnel(s), %d offer product(s))',
-            count($config['funnels']),
-            array_sum(array_map(fn ($f) => count($f['offer_products']), $config['funnels'])),
-        ));
+        $this->hideFromFeed($funnel);
     }
 
-    public function storefrontFunnel(Funnel $f): array
+    /**
+     * Take the funnel off the storefront and tell the storefront the feed changed.
+     */
+    protected function hideFromFeed(Funnel $funnel): void
     {
-        $trigger = FunnelDefaults::merge('trigger', $f->trigger);
-        $placements = FunnelDefaults::merge('placements', $f->placements);
-        $settings = FunnelDefaults::merge('settings', $f->settings);
-
-        return [
-            'id' => $f->id,
-            'name' => $f->name,
-            'trigger' => [
-                'all' => (bool) $trigger['all'],
-                'cart_min' => ($trigger['cart_value']['enabled'] ?? false) ? (float) $trigger['cart_value']['min'] : null,
-                'products' => array_values(array_map(fn ($p) => (int) Gid::toId($p['id']), $trigger['products'])),
-                'collections' => array_values(array_map(fn ($c) => (int) Gid::toId($c['id']), $trigger['collections'])),
-                'tags' => array_values(array_map('strval', $trigger['tags'])),
-            ],
-            'product_page' => ($placements['product_page']['enabled'] ?? false) ? ($placements['product_page']['style'] ?? 'inpage') : null,
-            'cart_page' => (bool) ($placements['cart_page']['enabled'] ?? false),
-            'settings' => [
-                'hide_oos' => (bool) $settings['hide_out_of_stock'],
-                'show_compare' => (bool) $settings['show_compare_price'],
-                'hide_once_rejected' => (bool) $settings['hide_once_rejected'],
-                'single' => (bool) $settings['allow_single'],
-                'after_accept' => $settings['after_accept'],
-                'reject' => $settings['reject_behaviour'],
-                'delay' => (int) $settings['popup_delay'],
-                'starts_at' => $settings['starts_at'],
-                'ends_at' => $settings['ends_at'],
-                'variant_selection' => $settings['variant_selection'],
-            ],
-            'design' => FunnelDefaults::merge('design', $f->design),
-            't' => FunnelDefaults::merge('translations', $f->translations),
-            'items' => $f->items->map(fn ($i) => [
-                'product_id' => (int) Gid::toId($i->product_id),
-                'variant_id' => (int) Gid::toId($i->variant_id),
-                'handle' => $i->handle,
-                'title' => $i->product_title,
-                'variant' => $i->variant_title !== 'Default Title' ? $i->variant_title : null,
-                'image' => $i->image_url,
-                'qty' => $i->quantity,
-                'max' => $i->max_quantity,
-                'type' => $i->discount_type,
-                'value' => (float) $i->discount_value,
-            ])->values()->all(),
-            // One entry per product with its variant choices; one single-variant entry per variant in separate mode.
-            'offer_products' => array_map(fn ($p) => [
-                'product_id' => (int) Gid::toId($p['product_id']),
-                'handle' => $p['default']['handle'],
-                'title' => $p['default']['product_title'],
-                'image' => $p['default']['image_url'],
-                'default_variant_id' => (int) Gid::toId($p['default_variant_id']),
-                'variants' => array_map(fn ($i) => [
-                    'variant_id' => (int) Gid::toId($i['variant_id']),
-                    'variant' => ($i['variant_title'] ?? null) !== 'Default Title' ? $i['variant_title'] : null,
-                    'image' => $i['image_url'],
-                    'qty' => (int) $i['quantity'],
-                    'max' => $i['max_quantity'],
-                    'type' => $i['discount_type'],
-                    'value' => (float) $i['discount_value'],
-                ], $p['items']),
-            ], $this->funnels->offerProducts($f->items, $settings['variant_selection'])),
-        ];
-    }
-
-    protected function appInstallationId(): string
-    {
-        return Cache::remember('funnels.app_installation.'.md5($this->client->credentials()->shopDomain()), now()->addDay(), function () {
-            $data = $this->client->query('{ currentAppInstallation { id } }');
-
-            return $data['currentAppInstallation']['id'] ?? throw new ShopifyApiException('Could not read the app installation.');
-        });
-    }
-
-    protected function currency(): string
-    {
-        return Cache::remember('funnels.currency.'.md5($this->client->credentials()->shopDomain()), now()->addDay(), function () {
-            return $this->client->query('{ shop { currencyCode } }')['shop']['currencyCode'] ?? 'USD';
-        });
+        $this->feed->unpublish($funnel);
+        $this->feed->touch();
+        $this->step('Storefront feed: funnel hidden');
     }
 
     protected function money(float $value): string
     {
-        $currency = $this->currency();
+        $currency = $this->feed->currency();
         if (class_exists(\NumberFormatter::class)) {
             $formatted = (new \NumberFormatter('en', \NumberFormatter::CURRENCY))->formatCurrency($value, $currency);
             if ($formatted !== false) {
@@ -511,9 +432,25 @@ class FunnelSyncService
             $this->log($funnel, $operation, 'success', null, $started);
         } catch (Throwable $e) {
             $funnel->forceFill(['sync_status' => 'failed', 'last_sync_error' => $e->getMessage()])->saveQuietly();
+            $this->failClosed($funnel);
             $this->log($funnel, $operation, 'failed', $e->getMessage(), $started);
 
             throw $e;
+        }
+    }
+
+    /**
+     * A failed sync may have left the funnel's discount or rules half written, so it must not be offered: its entry
+     * is removed from the feed. The feed version is told best-effort (Shopify may be what failed); the funnel's
+     * retry publishes it again.
+     */
+    protected function failClosed(Funnel $funnel): void
+    {
+        try {
+            $this->feed->unpublish($funnel);
+            $this->feed->touch();
+        } catch (Throwable) {
+            // The entry is already gone from the database; the original error is what the caller reports.
         }
     }
 
