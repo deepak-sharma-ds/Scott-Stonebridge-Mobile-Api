@@ -22,7 +22,7 @@ class Funnel extends Model
 
     protected $fillable = [
         'shop_domain', 'name', 'status', 'draft_step', 'trigger', 'placements', 'settings', 'design', 'translations',
-        'published_at', 'discount_ids', 'sync_status', 'last_sync_error', 'last_synced_at', 'needs_review', 'review_reason', 'bundle_id',
+        'published_at', 'discount_ids', 'synced_variant_ids', 'sync_status', 'last_sync_error', 'last_synced_at', 'needs_review', 'review_reason', 'bundle_id',
     ];
 
     protected $casts = [
@@ -32,6 +32,7 @@ class Funnel extends Model
         'design' => 'array',
         'translations' => 'array',
         'discount_ids' => 'array',
+        'synced_variant_ids' => 'array',
         'needs_review' => 'boolean',
         'draft_step' => 'integer',
         'last_synced_at' => 'datetime',

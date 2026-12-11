@@ -54,9 +54,14 @@ return [
     |    Shopify Plus (and development stores).
     |  - native:   Shopify basic automatic discounts, one per discount value. Works on every plan, but applies
     |    whenever enough of the discounted products are in the cart, even without the rest of the bundle.
+    |  - shared:   (ADR 0032, being built, not usable yet) at most four shared Function discounts read every
+    |    funnel's Variant Rules from metafields on the offer variants, so the number of active funnels no longer
+    |    counts against Shopify's 25 automatic discounts. Set only at the cutover; removed with the old modes.
     */
     'discount_mode' => env('BUNDLE_DISCOUNT_MODE', 'function'),
     'discount_function_handle' => env('BUNDLE_DISCOUNT_FUNCTION', 'bundle-discount'),
+    // Shopify's limit of active automatic discounts per store (all apps and the merchant together).
+    'automatic_discount_limit' => 25,
 
     /*
     | Bundle funnels (ADR 0031):
@@ -74,6 +79,15 @@ return [
         'variant_selection' => env('BUNDLE_FUNNEL_VARIANT_SELECTION', 'separate'),
         // The most bytes of the bundle Discount Function's config (a metafield). Shopify does not pass a larger value to the Function.
         'function_config_max_bytes' => (int) env('BUNDLE_FUNNEL_FUNCTION_CONFIG_MAX_BYTES', 10000),
+        // Shared discount mode: the most bytes of one variant's Variant Rules (they all count toward the Function's 128 kB
+        // input). Capped at 10000 in code: Shopify does not pass a larger metafield value to the Function.
+        'variant_rules_max_bytes' => (int) env('BUNDLE_FUNNEL_VARIANT_RULES_MAX_BYTES', 4000),
+        // Shared discount mode: the queue connection that writes a funnel's Variant Rules to Shopify. `sync` runs it inside
+        // the request (under the per-shop lock), so a failure reaches the admin as before. Use a queue connection
+        // (for example `database`) only when the admin refreshes the funnel's sync status, because a save then returns first.
+        'rule_sync_connection' => env('BUNDLE_RULE_SYNC_CONNECTION', 'sync'),
+        // Seconds a rule sync waits for another one of the same shop to finish before it gives up.
+        'rule_sync_lock_wait' => (int) env('BUNDLE_RULE_SYNC_LOCK_WAIT', 60),
     ],
 
     'limits' => [

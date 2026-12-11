@@ -57,6 +57,8 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withSchedule(function (Schedule $schedule) {
         // $schedule->command('app:generate-weekly-appoinment-slots')->weeklyOn(0, '00:00'); // Every Sunday midnight
         $schedule->command('app:generate-availability')->dailyAt('01:00');
+        // Funnel start/end dates: the rules are on the variants only while a funnel is live (ADR 0032).
+        $schedule->command('funnels:sync-windows')->everyFiveMinutes()->withoutOverlapping();
     })
     ->withExceptions(function (Exceptions $exceptions) {
         //

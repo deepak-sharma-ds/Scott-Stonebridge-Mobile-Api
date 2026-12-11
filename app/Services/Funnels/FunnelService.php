@@ -33,10 +33,12 @@ class FunnelService
     /**
      * Resolve offer items against Shopify and run all business rules.
      *
-     * @param  array  $data  validated input: items[], trigger, placements, settings
+     * @param  array  $data  validated input: items[], trigger, placements, settings (and `status` when saving)
+     * @param  int|null  $funnelId  the funnel being saved or activated, so the shared discount's variant rule budget
+     *                              leaves its stored version out and knows its current status; null for a new funnel
      * @return array{items: array, errors: array, warnings: array, totals: array}
      */
-    public function prepare(array $data): array
+    public function prepare(array $data, ?int $funnelId = null): array
     {
         $errors = [];
         $warnings = [];
@@ -225,13 +227,31 @@ class FunnelService
             $errors[] = 'The schedule end date must be after the start date.';
         }
 
-        $functionConfig = $this->functionConfigSize($items, $settings, (array) ($data['translations'] ?? []));
-        if ($functionConfig['bytes'] !== null && $functionConfig['bytes'] > $functionConfig['max']) {
-            $errors[] = sprintf(
-                'This funnel is too big for the bundle discount to read (about %s bytes, the limit is %s). Remove some variants or products.',
-                number_format($functionConfig['bytes']),
-                number_format($functionConfig['max']),
-            );
+        if (FunnelDefaults::sharedDiscountMode()) {
+            // Shared discount mode (ADR 0032): the limit is on each variant's rule list, which every funnel sharing
+            // the variant adds to. Only a funnel that is, or is becoming, active adds to it.
+            $budget = app(VariantRuleBuilder::class)->budget($funnelId, $items, $settings, (array) ($data['translations'] ?? []));
+            $functionConfig = ['bytes' => $budget['largest'], 'max' => $budget['max']];
+            if ($this->isOrBecomesActive($data, $funnelId)) {
+                foreach ($budget['violations'] as $violation) {
+                    $errors[] = sprintf(
+                        '%s would be in %d active funnels and its rules would use about %s bytes; the limit is %s. Pause another funnel that uses it or remove it from this one.',
+                        $violation['title'],
+                        $violation['funnels'],
+                        number_format($violation['bytes']),
+                        number_format($violation['max']),
+                    );
+                }
+            }
+        } else {
+            $functionConfig = $this->functionConfigSize($items, $settings, (array) ($data['translations'] ?? []));
+            if ($functionConfig['bytes'] !== null && $functionConfig['bytes'] > $functionConfig['max']) {
+                $errors[] = sprintf(
+                    'This funnel is too big for the bundle discount to read (about %s bytes, the limit is %s). Remove some variants or products.',
+                    number_format($functionConfig['bytes']),
+                    number_format($functionConfig['max']),
+                );
+            }
         }
 
         // Totals are what the shopper sees first: each Offer Product at its Default Offer Item.
@@ -328,6 +348,7 @@ class FunnelService
         $discounted = collect($items)->contains(fn ($i) => $i['discount_type'] !== FunnelItem::NONE);
 
         if (! $items || ! $discounted || config('bundles.discount_mode', 'function') !== 'function') {
+            // (shared mode never gets here: prepare() checks the variant rules instead)
             return ['bytes' => null, 'max' => $max];
         }
 
@@ -340,6 +361,18 @@ class FunnelService
         );
 
         return ['bytes' => strlen($this->functionConfigJson($config)), 'max' => $max];
+    }
+
+    /**
+     * Whether the funnel is active after this save: the status being saved, else the stored one.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    protected function isOrBecomesActive(array $data, ?int $funnelId): bool
+    {
+        $status = $data['status'] ?? ($funnelId ? Funnel::query()->whereKey($funnelId)->value('status') : null);
+
+        return $status === Funnel::ACTIVE;
     }
 
     /**
@@ -601,11 +634,12 @@ class FunnelService
     public function duplicate(Funnel $funnel): Funnel
     {
         return DB::transaction(function () use ($funnel) {
-            $copy = $funnel->replicate(['discount_ids', 'last_synced_at', 'last_sync_error', 'bundle_id']);
+            $copy = $funnel->replicate(['discount_ids', 'synced_variant_ids', 'last_synced_at', 'last_sync_error', 'bundle_id']);
             $copy->name = mb_substr($funnel->name.' (Copy)', 0, 255);
             $copy->status = Funnel::INACTIVE;
             $copy->sync_status = 'pending';
             $copy->discount_ids = [];
+            $copy->synced_variant_ids = [];
             $copy->save();
 
             foreach ($funnel->items as $item) {
