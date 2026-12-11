@@ -9,6 +9,7 @@ use App\DTOs\Chat\AIResponseDTO;
 use App\DTOs\Chat\IntentDTO;
 use App\Exceptions\AI\AIServiceUnavailableException;
 use App\Services\Base\BaseService;
+use App\Support\OpenAiChatParams;
 use OpenAI\Laravel\Facades\OpenAI;
 use Throwable;
 
@@ -27,12 +28,12 @@ class AIResponseService extends BaseService implements AIResponseServiceInterfac
         $start = microtime(true);
 
         try {
-            $response = OpenAI::chat()->create([
+            $response = OpenAI::chat()->create(OpenAiChatParams::adapt([
                 'model' => $model,
                 'messages' => $messages,
                 'temperature' => $temperature,
                 'max_tokens' => $maxOutput,
-            ]);
+            ]));
         } catch (Throwable $e) {
             $this->logErrorWithException('OpenAI chat.completions failed', $e, [
                 'model' => $model,
