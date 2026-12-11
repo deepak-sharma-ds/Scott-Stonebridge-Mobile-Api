@@ -52,7 +52,9 @@ class FeedMatcher
                     $query->where(fn (Builder $q) => $this->applyPage($q, $page, $at));
                 }
                 if ($named !== []) {
-                    $query->orWhereIn('funnel_id', $named);
+                    // Named by the cart, so an ended offer is still described; one that has not started is not revealed.
+                    $query->orWhere(fn (Builder $q) => $q->whereIn('funnel_id', $named)
+                        ->where(fn (Builder $w) => $w->whereNull('live_from')->orWhere('live_from', '<=', $at)));
                 }
             })
             ->orderBy('funnel_id')

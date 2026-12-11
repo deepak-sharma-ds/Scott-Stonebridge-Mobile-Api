@@ -6,6 +6,7 @@ use App\Models\Funnels\Funnel;
 use App\Services\Funnels\FunnelSyncService;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Throwable;
 
 /**
  * Writes one funnel's Variant Rules to Shopify (shared bundle discount, ADR 0032). It runs on the connection in
@@ -32,6 +33,11 @@ class SyncFunnelRulesJob implements ShouldQueue
     public function backoff(): array
     {
         return [10, 60];
+    }
+
+    public function failed(Throwable $e): void
+    {
+        app(FunnelSyncService::class)->markFailed($this->funnelId, $e);
     }
 
     public function handle(FunnelSyncService $sync): void

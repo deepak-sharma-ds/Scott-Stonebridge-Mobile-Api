@@ -195,6 +195,30 @@ class PublishFunnelFeedCommandTest extends TestCase
         $this->assertSame(0, $this->writes());
     }
 
+    public function test_an_entry_whose_payload_keys_came_back_in_another_order_is_not_out_of_date(): void
+    {
+        $funnel = $this->funnel();
+        $this->feed()->publish($funnel);
+        $entry = FunnelFeedEntry::query()->firstOrFail();
+        // A JSON column may return an object's keys in any order (MySQL sorts them).
+        $reordered = array_reverse($entry->payload, true);
+        $reordered['settings'] = array_reverse($reordered['settings'], true);
+        FunnelFeedEntry::query()->whereKey($entry->id)->update(['payload' => json_encode($reordered)]);
+
+        $this->artisan('funnels:publish-feed')->expectsOutputToContain('Out of date: none')->assertSuccessful();
+    }
+
+    public function test_a_funnel_that_is_mid_sync_keeps_its_entry_and_is_not_reported(): void
+    {
+        $funnel = $this->funnel();
+        $this->feed()->publish($funnel);
+        $funnel->update(['sync_status' => 'pending']);
+
+        $this->artisan('funnels:publish-feed --apply')->expectsOutputToContain('Should not be in the feed: none')->assertSuccessful();
+
+        $this->assertSame([$funnel->id], $this->published());
+    }
+
     public function test_other_shops_are_left_alone(): void
     {
         $other = $this->funnel(['shop_domain' => 'other.myshopify.com']);

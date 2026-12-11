@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\Funnels\Funnel;
+use App\Services\Bundles\ShopifyBundleCredentials;
 use App\Services\Funnels\FunnelDefaults;
 use App\Services\Funnels\FunnelSyncService;
 use Carbon\Carbon;
@@ -29,7 +30,7 @@ class SyncFunnelWindows extends Command
             return self::SUCCESS;
         }
 
-        $shop = $this->option('shop') ?: (string) config('bundles.shop_domain');
+        $shop = $this->option('shop') ?: app(ShopifyBundleCredentials::class)->shopDomain();
         $now = now();
         $due = Funnel::query()
             ->with('items')

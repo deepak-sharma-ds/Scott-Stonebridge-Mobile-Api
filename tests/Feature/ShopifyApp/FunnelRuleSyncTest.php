@@ -381,6 +381,43 @@ class FunnelRuleSyncTest extends TestCase
         $this->assertSame('failed', $a->fresh()->sync_status);
     }
 
+    public function test_renaming_a_published_funnel_refreshes_its_feed_entry_and_a_hidden_one_stays_hidden(): void
+    {
+        $a = $this->funnel([[11, 1], [21, 2]]);
+        $b = $this->funnel([[12, 1], [31, 3]]);
+        $this->sync($a, 'create');
+        $b->update(['status' => Funnel::INACTIVE]);
+        Http::fake();
+
+        $a->update(['name' => 'Renamed']);
+        $b->update(['name' => 'Renamed too']);
+        $this->syncService()->refreshFeedEntry($a->fresh());
+        $this->syncService()->refreshFeedEntry($b->fresh());
+
+        $this->assertSame('Renamed', FunnelFeedEntry::query()->where('funnel_id', $a->id)->firstOrFail()->payload['name']);
+        $this->assertSame([$a->id], $this->publishedFunnelIds());
+        $this->assertSame(['feed'], $this->ops());
+    }
+
+    public function test_with_a_queue_a_paused_or_deleted_funnel_leaves_the_feed_before_the_worker_runs(): void
+    {
+        $paused = $this->funnel([[11, 1], [21, 2]]);
+        $deleted = $this->funnel([[12, 1], [31, 3]]);
+        $this->sync($paused, 'create');
+        $this->sync($deleted, 'create');
+        $this->assertSame([$paused->id, $deleted->id], $this->publishedFunnelIds());
+
+        config(['bundles.funnel.rule_sync_connection' => 'database']);
+        Queue::fake();
+
+        $paused->update(['status' => Funnel::INACTIVE]);
+        $this->syncService()->sync($paused->fresh('items'), 'deactivate');
+        $this->syncService()->remove($deleted->fresh('items'));
+
+        $this->assertSame([], $this->publishedFunnelIds());
+        Queue::assertPushed(SyncFunnelRulesJob::class, 2);
+    }
+
     public function test_a_funnel_with_no_discount_is_published_without_rules(): void
     {
         $a = $this->funnel([[11, 1, 1, 'none', 0], [21, 2, 1, 'none', 0]]);
@@ -403,12 +440,15 @@ class FunnelRuleSyncTest extends TestCase
         } catch (ShopifyApiException $e) {
             $this->assertStringContainsString('Another funnel is syncing', $e->getMessage());
         }
-        $this->assertSame([], $this->ops());
+        // Nothing was written; the funnel that could not be synced is marked failed and kept off the storefront.
+        $this->assertSame(['feed'], $this->ops());
+        $this->assertSame('failed', $funnel->fresh()->sync_status);
 
         $lock->release();
         $this->sync($funnel);
 
-        $this->assertSame(['rules', 'feed'], $this->ops());
+        $this->assertSame(['feed', 'rules', 'feed'], $this->ops());
+        $this->assertSame([$funnel->id], $this->publishedFunnelIds());
     }
 
     public function test_a_failure_on_the_second_batch_keeps_the_first_marks_the_funnel_failed_and_a_retry_completes_it(): void

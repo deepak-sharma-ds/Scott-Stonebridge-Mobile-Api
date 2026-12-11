@@ -5,6 +5,7 @@ namespace App\Services\Funnels;
 use App\Jobs\Funnels\SyncFunnelRulesJob;
 use App\Models\Bundles\BundleSyncLog;
 use App\Models\Funnels\Funnel;
+use App\Models\Funnels\FunnelFeedEntry;
 use App\Models\Funnels\FunnelItem;
 use App\Services\Bundles\ShopifyAdminClient;
 use App\Services\Bundles\ShopifyApiException;
@@ -48,6 +49,7 @@ class FunnelSyncService
     public function sync(Funnel $funnel, string $operation = 'sync'): void
     {
         if (FunnelDefaults::sharedDiscountMode()) {
+            $this->hideBeforeQueued($funnel, false);
             SyncFunnelRulesJob::dispatch($funnel->id, $operation);
 
             return;
@@ -76,6 +78,7 @@ class FunnelSyncService
     public function remove(Funnel $funnel): void
     {
         if (FunnelDefaults::sharedDiscountMode()) {
+            $this->hideBeforeQueued($funnel, true);
             SyncFunnelRulesJob::dispatch($funnel->id, 'delete');
 
             return;
@@ -123,8 +126,50 @@ class FunnelSyncService
                 }, markSynced: ! $deleting);
             });
         } catch (LockTimeoutException) {
+            // The hide inside the sync never ran: keep a paused or deleted funnel off the storefront anyway.
+            if ($deleting || ! $funnel->isActive()) {
+                $this->failClosed($funnel);
+            }
+
             throw new ShopifyApiException('Another funnel is syncing to Shopify. Try again in a moment.');
         }
+    }
+
+    /**
+     * Hide first, also when the rules are written later by a queue worker: a paused, deleted or not yet live funnel
+     * leaves the storefront now, not when the worker gets to it. With the `sync` connection the job runs at once and
+     * does this itself. Best effort: the job and the drift check repair a failure.
+     */
+    protected function hideBeforeQueued(Funnel $funnel, bool $deleting): void
+    {
+        if (config('bundles.funnel.rule_sync_connection', 'sync') === 'sync') {
+            return;
+        }
+
+        try {
+            if ($deleting || ! $this->feed->isPublishable($funnel)) {
+                $this->feed->unpublish($funnel);
+                $this->feed->touch();
+            }
+        } catch (Throwable $e) {
+            report($e);
+        }
+    }
+
+    /**
+     * A sync that gave up (the queue ran out of retries): the funnel is marked failed and kept off the storefront,
+     * because its rules may be half written or still on its variants.
+     */
+    public function markFailed(int $funnelId, Throwable $e): void
+    {
+        $funnel = Funnel::withTrashed()->find($funnelId);
+        // A failure inside the sync already marked it and hid it; this is for one that never got that far.
+        if (! $funnel || $funnel->sync_status === 'failed') {
+            return;
+        }
+
+        $funnel->forceFill(['sync_status' => 'failed', 'last_sync_error' => $e->getMessage()])->saveQuietly();
+        $this->failClosed($funnel);
     }
 
     /**
@@ -444,6 +489,22 @@ class FunnelSyncService
      * is removed from the feed. The feed version is told best-effort (Shopify may be what failed); the funnel's
      * retry publishes it again.
      */
+    /**
+     * A change that does not need a Shopify sync (a rename) still shows on the storefront: if the funnel is in the feed,
+     * its entry is rebuilt and the feed version told. Never fails the caller; the hourly drift check repairs it.
+     */
+    public function refreshFeedEntry(Funnel $funnel): void
+    {
+        try {
+            if (FunnelFeedEntry::query()->where('funnel_id', $funnel->id)->exists() && $this->feed->isPublishable($funnel)) {
+                $this->feed->publish($funnel->fresh('items'));
+                $this->feed->touch();
+            }
+        } catch (Throwable $e) {
+            report($e);
+        }
+    }
+
     protected function failClosed(Funnel $funnel): void
     {
         try {

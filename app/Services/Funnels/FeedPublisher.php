@@ -32,14 +32,27 @@ class FeedPublisher
     public function __construct(protected ShopifyAdminClient $client, protected FunnelService $funnels) {}
 
     /**
-     * Whether the funnel belongs in the feed once synced: it is active and has offer items. (A funnel with no
-     * discounted line is shown as before; it just has no discount rules.)
+     * Whether the funnel belongs in the feed once synced: it is active, has offer items and, in the shared discount
+     * mode, is inside its schedule window. In that mode a funnel's discount rules are on the variants only while it
+     * is live (ADR 0032), so the offer is shown only while they are; the window sync (`funnels:sync-windows`) opens
+     * and closes both together. A funnel with no discounted line is shown as before; it just has no rules.
      */
     public function isPublishable(Funnel $funnel): bool
     {
         $funnel->loadMissing('items');
 
-        return $funnel->isActive() && $funnel->items->isNotEmpty();
+        if (! $funnel->isActive() || $funnel->items->isEmpty()) {
+            return false;
+        }
+
+        if (! FunnelDefaults::sharedDiscountMode()) {
+            return true;
+        }
+
+        $settings = FunnelDefaults::merge('settings', (array) $funnel->settings);
+
+        return ($settings['starts_at'] === null || now()->gte(Carbon::parse($settings['starts_at'])))
+            && ($settings['ends_at'] === null || now()->lte(Carbon::parse($settings['ends_at'])));
     }
 
     /**
@@ -125,6 +138,11 @@ class FeedPublisher
      */
     public function refreshAll(?string $shop = null): int
     {
+        return $this->withShopLock(fn () => $this->refreshAllLocked($shop));
+    }
+
+    protected function refreshAllLocked(?string $shop): int
+    {
         $refreshed = 0;
 
         FunnelFeedEntry::query()
@@ -133,6 +151,11 @@ class FeedPublisher
             ->chunkById(100, function ($entries) use (&$refreshed) {
                 foreach ($entries as $entry) {
                     $funnel = Funnel::query()->with('items')->find($entry->funnel_id);
+
+                    if ($funnel && $this->isPublishable($funnel) && $funnel->sync_status === 'pending') {
+                        // Mid-sync: its own sync publishes the new version.
+                        continue;
+                    }
 
                     if ($funnel && $this->isPublishable($funnel)) {
                         $this->publish($funnel);
@@ -161,13 +184,44 @@ class FeedPublisher
      */
     public function reconcile(string $shop, bool $apply): array
     {
+        // One at a time with the funnel syncs of the shop, so a repair never races a save, pause or resume.
+        return $this->withShopLock(fn () => $this->reconcileLocked($shop, $apply));
+    }
+
+    /**
+     * Run a feed change under the same lock the funnel syncs use (a short wait; a held lock fails the call, and the
+     * next check repairs).
+     *
+     * @template T
+     *
+     * @param  callable(): T  $work
+     * @return T
+     */
+    public function withShopLock(callable $work): mixed
+    {
+        $name = 'funnels:rules:'.md5($this->client->credentials()->shopDomain());
+
+        return Cache::lock($name, 300)->block(max(0, (int) config('bundles.funnel.rule_sync_lock_wait', 60)), $work);
+    }
+
+    /**
+     * @return array{missing: array<int, int>, stale: array<int, int>, extra: array<int, int>, unsynced: array<int, int>, changed: bool}
+     */
+    protected function reconcileLocked(string $shop, bool $apply): array
+    {
         $funnels = Funnel::query()->with('items')->where('shop_domain', $shop)->orderBy('id')->get()->keyBy('id');
         $entries = FunnelFeedEntry::query()->where('shop_domain', $shop)->get()->keyBy('funnel_id');
 
-        $missing = $stale = $unsynced = [];
+        $missing = $stale = $unsynced = $inFlight = [];
         $expected = [];
         foreach ($funnels as $id => $funnel) {
             if (! $this->isPublishable($funnel)) {
+                continue;
+            }
+            if ($funnel->sync_status === 'pending') {
+                // Mid-sync (an edit or a resume): the sync decides, so this check leaves its entry as it is.
+                $inFlight[] = $id;
+
                 continue;
             }
             if ($funnel->sync_status !== 'synced') {
@@ -184,7 +238,7 @@ class FeedPublisher
                 $stale[] = $id;
             }
         }
-        $extra = array_values(array_diff($entries->keys()->all(), array_keys($expected)));
+        $extra = array_values(array_diff($entries->keys()->all(), array_keys($expected), $inFlight));
 
         $changed = $missing !== [] || $stale !== [] || $extra !== [];
         if ($apply && $changed) {
@@ -217,13 +271,32 @@ class FeedPublisher
                 return false;
             }
         }
-        if (json_encode($entry->payload) !== json_encode($wanted['payload'])) {
+        if (json_encode($this->normalised($entry->payload)) !== json_encode($this->normalised($wanted['payload']))) {
             return false;
         }
 
         $have = FunnelFeedTrigger::query()->where('funnel_id', $funnel->id)->orderBy('kind')->orderBy('value')->get(['funnel_id', 'kind', 'value'])->map->toArray()->all();
 
         return $have === $this->triggerRows($funnel);
+    }
+
+    /**
+     * Object keys sorted at every level: a JSON column does not keep the order the keys were written in (MySQL
+     * sorts them), so two equal payloads are compared in one order. Lists keep their order.
+     */
+    protected function normalised(mixed $value): mixed
+    {
+        if (! is_array($value)) {
+            return $value;
+        }
+
+        $value = array_map(fn ($v) => $this->normalised($v), $value);
+
+        if (! array_is_list($value)) {
+            ksort($value);
+        }
+
+        return $value;
     }
 
     /**

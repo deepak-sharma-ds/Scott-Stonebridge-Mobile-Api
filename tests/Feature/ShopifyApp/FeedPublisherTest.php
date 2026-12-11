@@ -43,7 +43,7 @@ class FeedPublisherTest extends TestCase
     protected function funnel(array $attributes = [], int $items = 2): Funnel
     {
         $funnel = Funnel::create($attributes + [
-            'shop_domain' => self::SHOP, 'name' => 'Funnel', 'status' => Funnel::ACTIVE,
+            'shop_domain' => self::SHOP, 'name' => 'Funnel', 'status' => Funnel::ACTIVE, 'sync_status' => 'synced',
             'trigger' => ['all' => true], 'placements' => ['product_page' => ['enabled' => true, 'style' => 'inpage']],
             'settings' => ['variant_selection' => 'separate'], 'design' => [], 'translations' => [],
         ]);
