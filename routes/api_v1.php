@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\V1\AI\CustomerOAuthController as AICustomerOAuthCon
 use App\Http\Controllers\Api\V1\AI\StreamController as AIStreamController;
 use App\Http\Controllers\Api\V1\AppVersionController;
 use App\Http\Controllers\Api\V1\AuthController;
+use App\Http\Controllers\Api\V1\BundleOfferController;
 use App\Http\Controllers\Api\V1\CartController;
 use App\Http\Controllers\Api\V1\ContactController;
 use App\Http\Controllers\Api\V1\ContentController;
@@ -132,6 +133,17 @@ Route::prefix('v1')->middleware([
             Route::put('/buyer', [CartController::class, 'updateBuyerIdentity'])
                 ->name('api.v1.cart.updateBuyer');
         });
+    });
+
+    /**
+     * Bundle Offer Routes (Public, guest and authenticated)
+     *
+     * POST /api/v1/bundle-offers - Funnels and live stock for a product page or the cart
+     * POST /api/v1/bundle-offers/events - Funnel events (impression, accept, reject, checkout)
+     */
+    Route::prefix('bundle-offers')->middleware('throttle:bundle-offers')->group(function () {
+        Route::post('/', [BundleOfferController::class, 'offers'])->name('api.v1.bundle-offers.index');
+        Route::post('/events', [BundleOfferController::class, 'events'])->name('api.v1.bundle-offers.events');
     });
 
     /**
