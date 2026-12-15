@@ -8,6 +8,7 @@ use App\Contracts\Services\AI\IntentDetectionServiceInterface;
 use App\DTOs\Chat\ChatContextDTO;
 use App\DTOs\Chat\IntentDTO;
 use App\Services\Base\BaseService;
+use App\Support\OpenAiChatParams;
 use Illuminate\Support\Facades\Cache;
 use OpenAI\Laravel\Facades\OpenAI;
 use Throwable;
@@ -186,7 +187,7 @@ class IntentDetectionService extends BaseService implements IntentDetectionServi
         $model = (string) config('chatbot.models.classifier');
 
         try {
-            $response = OpenAI::chat()->create([
+            $response = OpenAI::chat()->create(OpenAiChatParams::adapt([
                 'model' => $model,
                 'temperature' => 0,
                 'response_format' => ['type' => 'json_object'],
@@ -206,7 +207,7 @@ class IntentDetectionService extends BaseService implements IntentDetectionServi
                         ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
                     ],
                 ],
-            ]);
+            ]));
 
             $raw = $response->choices[0]->message->content ?? '{}';
             $decoded = json_decode((string) $raw, true);

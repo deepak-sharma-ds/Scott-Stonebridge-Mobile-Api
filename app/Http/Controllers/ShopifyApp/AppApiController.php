@@ -5,6 +5,7 @@ namespace App\Http\Controllers\ShopifyApp;
 use App\Http\Controllers\Controller;
 use App\Models\Bundles\BundleSyncLog;
 use App\Models\Funnels\FunnelOrder;
+use App\Models\Funnels\SharedBundleDiscount;
 use App\Services\Bundles\BundleSetupService;
 use App\Services\Bundles\ShopifyAdminClient;
 use Illuminate\Http\JsonResponse;
@@ -24,8 +25,8 @@ class AppApiController extends Controller
             $d = $setup->diagnostics();
 
             return [
-                'name'     => $d['shop']['name'] ?? $d['shop_domain'],
-                'domain'   => $d['shop_domain'],
+                'name' => $d['shop']['name'] ?? $d['shop_domain'],
+                'domain' => $d['shop_domain'],
                 'currency' => $d['shop']['currencyCode'] ?? 'USD',
             ];
         });
@@ -36,12 +37,12 @@ class AppApiController extends Controller
     public function setup(BundleSetupService $setup, ShopifyAdminClient $client): JsonResponse
     {
         return response()->json([
-            'discount'        => $this->discountStatus($client),
-            'diagnostics'     => $setup->diagnostics(),
+            'discount' => $this->discountStatus($client),
+            'diagnostics' => $setup->diagnostics(),
             'required_scopes' => BundleSetupService::REQUIRED_SCOPES,
-            'webhook_url'     => route('bundles.webhooks'),
+            'webhook_url' => route('bundles.webhooks'),
             // Webhooks are registered by `shopify app deploy` from shopify.app.toml; these show they arrive.
-            'last_order_webhook_at'   => FunnelOrder::max('created_at'),
+            'last_order_webhook_at' => FunnelOrder::max('created_at'),
             'last_product_webhook_at' => BundleSyncLog::where('operation', 'webhook')->max('created_at'),
         ]);
     }
@@ -53,7 +54,7 @@ class AppApiController extends Controller
         try {
             $setup->registerCartTransform($data['function_id']);
         } catch (Throwable $e) {
-            return response()->json(['message' => 'Could not register the cart transform: ' . Str::squish($e->getMessage())], 502);
+            return response()->json(['message' => 'Could not register the cart transform: '.Str::squish($e->getMessage())], 502);
         }
 
         return response()->json(['message' => 'Cart transform registered on the store.']);
@@ -66,8 +67,17 @@ class AppApiController extends Controller
     {
         $mode = config('bundles.discount_mode', 'function');
         $status = ['mode' => $mode, 'function_deployed' => null];
-        if ($mode !== 'function') {
+        if (! in_array($mode, ['function', 'shared'], true)) {
             return $status;
+        }
+        if ($mode === 'shared') {
+            // From the database only: which shared discounts exist, per Combine Class (ADR 0032).
+            $status['shared_discounts'] = SharedBundleDiscount::query()
+                ->where('shop_domain', $client->credentials()->shopDomain())
+                ->orderBy('combine_class')
+                ->get(['combine_class', 'discount_id'])
+                ->map(fn ($d) => ['combine_class' => $d->combine_class, 'discount_id' => $d->discount_id])
+                ->all();
         }
 
         try {

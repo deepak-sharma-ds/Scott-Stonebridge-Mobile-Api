@@ -28,7 +28,9 @@ class CartLineItemDTO extends BaseDTO
         public readonly bool $availableForSale,
         public readonly ?int $quantityAvailable,
         public readonly bool $currentlyNotInStock,
-        public readonly ?array $selectedOptions
+        public readonly ?array $selectedOptions,
+        public readonly ?array $cost = null,
+        public readonly array $discountAllocations = [],
     ) {
         $this->validate();
     }
@@ -80,6 +82,43 @@ class CartLineItemDTO extends BaseDTO
             quantityAvailable: $merchandise['quantityAvailable'] ?? null,
             currentlyNotInStock: $merchandise['currentlyNotInStock'] ?? false,
             selectedOptions: $merchandise['selectedOptions'] ?? [],
+            cost: self::cost($data['cost'] ?? null),
+            discountAllocations: self::discountAllocations($data['discountAllocations'] ?? []),
         );
+    }
+
+    /**
+     * The line's money as Shopify prices it now (automatic discounts included), or null when the query did not ask.
+     *
+     * @param  array<string, mixed>|null  $cost
+     * @return array{total: string, subtotal: string, unit: string|null, compare_at_unit: string|null, currency: string}|null
+     */
+    protected static function cost(?array $cost): ?array
+    {
+        if (! $cost || ! isset($cost['totalAmount']['amount'])) {
+            return null;
+        }
+
+        return [
+            'total' => (string) $cost['totalAmount']['amount'],
+            'subtotal' => (string) ($cost['subtotalAmount']['amount'] ?? $cost['totalAmount']['amount']),
+            'unit' => isset($cost['amountPerQuantity']['amount']) ? (string) $cost['amountPerQuantity']['amount'] : null,
+            'compare_at_unit' => isset($cost['compareAtAmountPerQuantity']['amount']) ? (string) $cost['compareAtAmountPerQuantity']['amount'] : null,
+            'currency' => (string) ($cost['totalAmount']['currencyCode'] ?? ''),
+        ];
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $allocations
+     * @return array<int, array{title: string|null, code: string|null, amount: string, currency: string}>
+     */
+    protected static function discountAllocations(array $allocations): array
+    {
+        return array_values(array_map(fn (array $a): array => [
+            'title' => $a['title'] ?? null,
+            'code' => $a['code'] ?? null,
+            'amount' => (string) ($a['discountedAmount']['amount'] ?? '0.00'),
+            'currency' => (string) ($a['discountedAmount']['currencyCode'] ?? ''),
+        ], array_filter($allocations, 'is_array')));
     }
 }

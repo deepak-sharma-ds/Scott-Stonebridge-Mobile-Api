@@ -3,8 +3,8 @@
 namespace App\Console\Commands;
 
 use App\Models\Funnels\Funnel;
+use App\Services\Funnels\FeedPublisher;
 use App\Services\Funnels\FunnelDefaults;
-use App\Services\Funnels\FunnelSyncService;
 use Illuminate\Console\Command;
 use Throwable;
 
@@ -13,13 +13,13 @@ use Throwable;
  * funnels alone.
  *
  *   php artisan funnels:apply-scott-design                       # dry run, report only
- *   php artisan funnels:apply-scott-design --apply               # write, then republish the storefront config
+ *   php artisan funnels:apply-scott-design --apply               # write, then refresh the storefront feed
  *   php artisan funnels:apply-scott-design --apply --shop=x.myshopify.com
  *
  * A funnel is "on the old default" when every colour, the corner radius and the custom CSS equal the old
  * defaults (a key that was never saved counts as the old default, as it did when read). `font` and `image_fit`
  * are kept. Every other funnel gets its full design stored, so changing the defaults cannot shift it later.
- * The design is only in the storefront config, so no Shopify discount is recreated. Safe to run again.
+ * The design is only in the storefront feed, so no Shopify discount is recreated. Safe to run again.
  */
 class ApplyScottDesign extends Command
 {
@@ -83,7 +83,7 @@ class ApplyScottDesign extends Command
 
     protected $description = 'Move funnels still on the old default design to the Scott design';
 
-    public function handle(FunnelSyncService $sync): int
+    public function handle(FeedPublisher $feed): int
     {
         $apply = (bool) $this->option('apply');
         $report = [];
@@ -134,10 +134,10 @@ class ApplyScottDesign extends Command
 
         if ($activeMigrated) {
             try {
-                $sync->publishConfig();
-                $this->info('Storefront config republished.');
+                $feed->refreshAll($this->option('shop') ?: null);
+                $this->info('Storefront feed refreshed.');
             } catch (Throwable $e) {
-                $this->error("The designs are saved, but the storefront config could not be published: {$e->getMessage()}");
+                $this->error("The designs are saved, but the storefront feed could not be refreshed: {$e->getMessage()}");
                 $this->warn('Run `php artisan funnels:resync` once Shopify is reachable.');
 
                 return self::FAILURE;

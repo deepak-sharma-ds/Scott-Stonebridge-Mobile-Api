@@ -23,6 +23,7 @@ use App\Services\AI\Tools\ToolDefinitions;
 use App\Services\AI\Tools\ToolExecutor;
 use App\Services\Base\BaseService;
 use App\Services\CurrencyCountryMapService;
+use App\Support\OpenAiChatParams;
 use OpenAI\Laravel\Facades\OpenAI;
 use OpenAI\Responses\StreamResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -209,14 +210,14 @@ class StreamingService extends BaseService implements StreamingServiceInterface
 
         try {
             for ($loop = 0; $loop < self::MAX_TOOL_LOOPS; $loop++) {
-                $payload = [
+                $payload = OpenAiChatParams::adapt([
                     'model' => $model,
                     'messages' => $messages,
                     'tools' => $tools,
                     'temperature' => $temperature,
                     'max_tokens' => $maxOutput,
                     'stream_options' => ['include_usage' => true],
-                ];
+                ]);
 
                 $turnText = '';
                 $toolCalls = [];
@@ -427,7 +428,7 @@ class StreamingService extends BaseService implements StreamingServiceInterface
         while (true) {
             $attempt++;
             try {
-                return OpenAI::chat()->createStreamed($payload);
+                return OpenAI::chat()->createStreamed(OpenAiChatParams::adapt($payload));
             } catch (Throwable $e) {
                 if ($attempt >= $maxAttempts) {
                     throw $e;

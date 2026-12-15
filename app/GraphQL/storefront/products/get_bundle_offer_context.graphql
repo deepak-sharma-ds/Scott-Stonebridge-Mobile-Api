@@ -1,0 +1,15 @@
+query getBundleOfferContext($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on Product {
+      id
+      tags
+      collections(first: 100) {
+        edges {
+          node {
+            id
+          }
+        }
+      }
+    }
+  }
+}

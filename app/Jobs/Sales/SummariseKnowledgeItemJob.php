@@ -6,6 +6,7 @@ namespace App\Jobs\Sales;
 
 use App\Contracts\Services\Sales\StoreKnowledgeServiceInterface;
 use App\Models\StoreKnowledge;
+use App\Support\OpenAiChatParams;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -129,7 +130,7 @@ class SummariseKnowledgeItemJob implements ShouldQueue
 
         try {
             $model = (string) config('chatbot.models.classifier', 'gpt-4.1-mini');
-            $response = OpenAI::chat()->create([
+            $response = OpenAI::chat()->create(OpenAiChatParams::adapt([
                 'model' => $model,
                 'temperature' => 0,
                 'max_tokens' => $maxTokens,
@@ -146,7 +147,7 @@ class SummariseKnowledgeItemJob implements ShouldQueue
                         'content' => sprintf("Title: %s\nType: %s\n\nContent:\n%s", $this->title, $this->contentType, $input),
                     ],
                 ],
-            ]);
+            ]));
 
             $raw = $response->choices[0]->message->content ?? '{}';
             $decoded = json_decode((string) $raw, true);

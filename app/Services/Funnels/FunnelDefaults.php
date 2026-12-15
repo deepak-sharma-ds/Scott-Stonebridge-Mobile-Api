@@ -118,7 +118,24 @@ class FunnelDefaults
      */
     public static function variantDropdownAvailable(): bool
     {
-        return config('bundles.discount_mode', 'function') === 'function';
+        return static::functionDiscountMode();
+    }
+
+    /**
+     * The bundle Discount Function runs the discount: one per funnel (`function`) or shared by all funnels
+     * (`shared`, ADR 0032).
+     */
+    public static function functionDiscountMode(): bool
+    {
+        return in_array(config('bundles.discount_mode', 'function'), ['function', 'shared'], true);
+    }
+
+    /**
+     * The shared bundle discount mode (ADR 0032): the funnel's rules live on its variants, not on a discount.
+     */
+    public static function sharedDiscountMode(): bool
+    {
+        return config('bundles.discount_mode', 'function') === 'shared';
     }
 
     /**

@@ -12,6 +12,7 @@ use App\Support\CustomerHistory;
 use App\Support\GeneratedBodyValidationResult;
 use App\Support\GeneratedBodyValidator;
 use App\Support\MarkdownMailBody;
+use App\Support\OpenAiChatParams;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\Log;
@@ -462,7 +463,7 @@ class EmailReadingGenerationService
             $request['presence_penalty'] = $presencePenalty;
         }
 
-        $response = OpenAI::chat()->create($request);
+        $response = OpenAI::chat()->create(OpenAiChatParams::adapt($request));
 
         $choice = $response->choices[0] ?? null;
         $content = trim((string) ($choice->message->content ?? ''));

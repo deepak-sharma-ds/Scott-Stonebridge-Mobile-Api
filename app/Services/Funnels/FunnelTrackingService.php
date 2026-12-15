@@ -15,9 +15,9 @@ class FunnelTrackingService
 {
     public const EVENTS = [
         'impression' => 'impressions',
-        'accept'     => 'accepts',
-        'reject'     => 'rejects',
-        'checkout'   => 'checkout_initiates',
+        'accept' => 'accepts',
+        'reject' => 'rejects',
+        'checkout' => 'checkout_initiates',
     ];
 
     /**
@@ -28,7 +28,11 @@ class FunnelTrackingService
     {
         $counts = [];
         foreach ($events as $event) {
-            $column = self::EVENTS[$event['type'] ?? ''] ?? null;
+            if (! is_array($event)) {
+                continue;
+            }
+            $type = $event['type'] ?? '';
+            $column = is_string($type) ? (self::EVENTS[$type] ?? null) : null;
             $funnelId = (int) ($event['funnel_id'] ?? 0);
             if ($column && $funnelId) {
                 $counts[$funnelId][$column] = ($counts[$funnelId][$column] ?? 0) + 1;
@@ -91,13 +95,13 @@ class FunnelTrackingService
                 $row = FunnelOrder::firstOrCreate(
                     ['funnel_id' => $funnelId, 'shopify_order_id' => (string) $order['id']],
                     [
-                        'order_name'         => $order['name'] ?? null,
-                        'currency'           => $order['currency'] ?? null,
-                        'order_total'        => (float) ($order['total_price'] ?? 0),
+                        'order_name' => $order['name'] ?? null,
+                        'currency' => $order['currency'] ?? null,
+                        'order_total' => (float) ($order['total_price'] ?? 0),
                         'attributed_revenue' => round($totals['revenue'], 2),
-                        'discount_amount'    => round($totals['discount'], 2),
-                        'placement'          => $totals['placement'],
-                        'ordered_at'         => $orderedAt,
+                        'discount_amount' => round($totals['discount'], 2),
+                        'placement' => $totals['placement'],
+                        'ordered_at' => $orderedAt,
                     ]
                 );
 

@@ -156,19 +156,28 @@ class FunnelApiController extends Controller
         $status = $request->validate(['status' => ['required', 'in:active,inactive']])['status'];
 
         if ($status === Funnel::ACTIVE) {
-            $prepared = $this->funnels->prepare($this->inputFrom($funnel));
+            try {
+                $prepared = $this->funnels->prepare($this->inputFrom($funnel) + ['status' => Funnel::ACTIVE], $funnel->id);
+            } catch (Throwable $e) {
+                return $this->fail('Could not load products from Shopify: '.$this->message($e), 502);
+            }
             if ($prepared['errors']) {
                 return $this->fail('This funnel needs changes before it can be resumed.', 422, $prepared['errors']);
             }
         }
 
         $previous = $funnel->status;
-        $funnel->update(['status' => $status]);
+        $previousPublishedAt = $funnel->published_at;
+        $previousDraftStep = $funnel->draft_step;
+        // Pending until the sync finishes: the hourly feed check leaves a funnel that is mid-sync alone.
+        $funnel->update(['status' => $status, 'sync_status' => 'pending']);
 
         try {
             $this->sync->sync($funnel->fresh('items'), $status === Funnel::ACTIVE ? 'activate' : 'deactivate');
         } catch (Throwable $e) {
-            $funnel->update(['status' => $previous]);
+            // A funnel that never went live goes back to being a draft, not a paused funnel.
+            $funnel->forceFill(['status' => $previous, 'published_at' => $previousPublishedAt, 'draft_step' => $previousDraftStep])->saveQuietly();
+            $this->restoreRules($funnel);
 
             return $this->fail('Shopify sync failed: '.$this->message($e), 502);
         }
@@ -195,6 +204,8 @@ class FunnelApiController extends Controller
     {
         $funnel->update(['name' => trim($request->validate(['name' => ['required', 'string', 'max:255']])['name'])]);
 
+        $this->sync->refreshFeedEntry($funnel);
+
         return $this->ok($funnel, 'Funnel renamed.');
     }
 
@@ -207,8 +218,9 @@ class FunnelApiController extends Controller
 
     public function destroy(Funnel $funnel): JsonResponse
     {
-        // A never-published draft has no discount and is not in the storefront config: nothing to undo in Shopify.
-        if (! ($funnel->isDraft() && empty($funnel->discount_ids))) {
+        // A never-published draft has no discount, no rules on any variant and is not in the storefront config:
+        // nothing to undo in Shopify.
+        if (! ($funnel->isDraft() && empty($funnel->discount_ids) && empty($funnel->synced_variant_ids))) {
             try {
                 $this->sync->remove($funnel);
             } catch (Throwable $e) {
@@ -241,7 +253,7 @@ class FunnelApiController extends Controller
         $data = $request->funnelData();
 
         try {
-            $prepared = $this->funnels->prepare($data);
+            $prepared = $this->funnels->prepare($data, $funnel?->id);
         } catch (Throwable $e) {
             return $this->fail('Could not load products from Shopify: '.$this->message($e), 502);
         }
@@ -270,6 +282,21 @@ class FunnelApiController extends Controller
     }
 
     /**
+     * Shared discount mode: a status change that failed half-way may have written rules for the status the funnel no
+     * longer has. Write the rules again for the restored status; if that fails too the funnel stays marked failed and
+     * "Sync to Shopify" repairs it.
+     */
+    protected function restoreRules(Funnel $funnel): void
+    {
+        if (! FunnelDefaults::sharedDiscountMode()) {
+            return;
+        }
+
+        try {
+            $this->sync->sync($funnel->fresh('items'), 'rollback');
+        } catch (Throwable) {
+            // Left as failed on purpose; the original error is what the caller reports.
+        }
      * Non-blocking Coverage Gap warnings: Vip products paired with products the campaign does not cover.
      *
      * @param  array<int, array<string, mixed>>  $items
@@ -295,6 +322,7 @@ class FunnelApiController extends Controller
             'trigger' => $funnel->trigger,
             'placements' => $funnel->placements,
             'settings' => $funnel->settings,
+            'translations' => $funnel->translations,
         ];
     }
 
@@ -327,7 +355,7 @@ class FunnelApiController extends Controller
      */
     protected function checkoutLabels(Funnel $f): array
     {
-        if (config('bundles.discount_mode', 'function') !== 'function') {
+        if (! FunnelDefaults::functionDiscountMode()) {
             return array_map(fn ($g) => [
                 'title' => $this->sync->discountTitle($f, $g['type'], $g['value']),
                 'items' => count($g['items']),

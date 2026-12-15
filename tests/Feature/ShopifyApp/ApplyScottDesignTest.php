@@ -6,8 +6,8 @@ use App\Console\Commands\ApplyScottDesign;
 use App\Http\Requests\ShopifyApp\FunnelRequest;
 use App\Models\Funnels\Funnel;
 use App\Services\Bundles\ShopifyApiException;
+use App\Services\Funnels\FeedPublisher;
 use App\Services\Funnels\FunnelDefaults;
-use App\Services\Funnels\FunnelSyncService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
@@ -51,7 +51,7 @@ class ApplyScottDesignTest extends TestCase
 
     protected function expectPublishes(int $times): void
     {
-        $this->mock(FunnelSyncService::class, fn ($mock) => $mock->shouldReceive('publishConfig')->times($times));
+        $this->mock(FeedPublisher::class, fn ($mock) => $mock->shouldReceive('refreshAll')->times($times));
     }
 
     public function test_the_scott_design_is_the_default_for_new_funnels(): void
@@ -221,7 +221,7 @@ class ApplyScottDesignTest extends TestCase
         Http::assertNothingSent();
     }
 
-    public function test_the_storefront_config_is_published_once_when_an_active_funnel_changes(): void
+    public function test_the_storefront_feed_is_refreshed_once_when_an_active_funnel_changes(): void
     {
         $this->expectPublishes(1);
         $this->makeFunnel(self::OLD_DESIGN, Funnel::ACTIVE);
@@ -282,7 +282,7 @@ class ApplyScottDesignTest extends TestCase
 
     public function test_a_failed_publish_is_reported_and_the_saved_designs_stay(): void
     {
-        $this->mock(FunnelSyncService::class, fn ($mock) => $mock->shouldReceive('publishConfig')->once()
+        $this->mock(FeedPublisher::class, fn ($mock) => $mock->shouldReceive('refreshAll')->once()
             ->andThrow(new ShopifyApiException('Could not reach Shopify: timeout')));
         $funnel = $this->makeFunnel(self::OLD_DESIGN, Funnel::ACTIVE);
 

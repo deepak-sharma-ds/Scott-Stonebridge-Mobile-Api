@@ -6,6 +6,7 @@ namespace App\Jobs\AI;
 
 use App\Models\AiConversation;
 use App\Models\AiMessage;
+use App\Support\OpenAiChatParams;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -55,7 +56,7 @@ class GenerateConversationSummaryJob implements ShouldQueue
         }
 
         try {
-            $response = OpenAI::chat()->create([
+            $response = OpenAI::chat()->create(OpenAiChatParams::adapt([
                 'model' => (string) config('chatbot.models.default'),
                 'temperature' => 0.2,
                 'max_tokens' => 200,
@@ -78,7 +79,7 @@ class GenerateConversationSummaryJob implements ShouldQueue
                     ],
                     ['role' => 'user', 'content' => $messages],
                 ],
-            ]);
+            ]));
 
             $summary = (string) ($response->choices[0]->message->content ?? '');
             if ($summary === '') {

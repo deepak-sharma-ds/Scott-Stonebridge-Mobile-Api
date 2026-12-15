@@ -4,6 +4,7 @@ namespace Tests\Feature\ShopifyApp;
 
 use App\Models\Bundles\BundleSyncLog;
 use App\Models\Funnels\Funnel;
+use App\Models\Funnels\FunnelFeedEntry;
 use App\Services\Funnels\FunnelSyncService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
@@ -83,10 +84,7 @@ class FunnelOfferProductSyncTest extends TestCase
      */
     protected function publishedConfig(): array
     {
-        $requests = Http::recorded(fn (Request $r) => str_contains($r['query'] ?? '', 'metafieldsSet'));
-        $this->assertNotEmpty($requests, 'No storefront config was published.');
-
-        return json_decode($requests->last()[0]['variables']['metafields'][0]['value'], true);
+        return ['funnels' => FunnelFeedEntry::query()->orderBy('funnel_id')->get()->pluck('payload')->all()];
     }
 
     /**
@@ -99,14 +97,13 @@ class FunnelOfferProductSyncTest extends TestCase
         return $requests->isEmpty() ? null : json_decode($requests->last()[0]['variables']['discount']['metafields'][0]['value'], true);
     }
 
-    public function test_the_storefront_config_is_version_two_with_offer_products_in_dropdown_mode(): void
+    public function test_the_published_funnel_has_offer_products_in_dropdown_mode(): void
     {
         $this->sync($this->makeFunnel('dropdown'));
 
         $config = $this->publishedConfig();
         $funnel = $config['funnels'][0];
 
-        $this->assertSame(2, $config['v']);
         $this->assertSame('dropdown', $funnel['settings']['variant_selection']);
         $this->assertCount(3, $funnel['items']);
         $this->assertCount(2, $funnel['offer_products']);
@@ -231,6 +228,6 @@ class FunnelOfferProductSyncTest extends TestCase
 
         $steps = BundleSyncLog::where('funnel_id', $funnel->id)->latest('id')->firstOrFail()->details['steps'];
         $this->assertTrue(collect($steps)->contains(fn ($s) => str_contains($s, 'complete bundle of 2 product(s)')), json_encode($steps));
-        $this->assertTrue(collect($steps)->contains(fn ($s) => str_contains($s, '1 active funnel(s), 2 offer product(s)')), json_encode($steps));
+        $this->assertTrue(collect($steps)->contains(fn ($s) => str_contains($s, 'Storefront feed: funnel published')), json_encode($steps));
     }
 }

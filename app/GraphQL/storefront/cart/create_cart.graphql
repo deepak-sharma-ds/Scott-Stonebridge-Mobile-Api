@@ -13,6 +13,11 @@ mutation createCart($input: CartInput!, $country: CountryCode)
             id
             quantity
 
+            attributes {
+              key
+              value
+            }
+
             merchandise {
               ... on ProductVariant {
                 id
@@ -46,6 +51,27 @@ mutation createCart($input: CartInput!, $country: CountryCode)
               subtotalAmount {
                 amount
                 currencyCode
+              }
+              amountPerQuantity {
+                amount
+                currencyCode
+              }
+              compareAtAmountPerQuantity {
+                amount
+                currencyCode
+              }
+            }
+
+            discountAllocations {
+              discountedAmount {
+                amount
+                currencyCode
+              }
+              ... on CartAutomaticDiscountAllocation {
+                title
+              }
+              ... on CartCodeDiscountAllocation {
+                code
               }
             }
           }
