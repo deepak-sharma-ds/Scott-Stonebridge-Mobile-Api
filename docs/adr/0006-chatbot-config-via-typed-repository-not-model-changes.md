@@ -1,0 +1,10 @@
+
+# Chatbot config lives in `configurations` via a typed repository, not model/provider changes
+
+Context: the chatbot had ~24 hardcoded values (rate limits, MCP retry/backoff, cache TTLs, intent-confidence thresholds, truncation lengths, a duplicated currency→country map) scattered across service classes instead of config. The existing `configurations` table/`Configuration` model was the agreed destination, but `Configuration::getConfig()`/`init()` return raw strings with no casting, and `AppServiceProvider::configHandler()` bulk-loads every row into `\Config::set()` on every request with no per-key caching.
+
+Decision: migrate all ~24 values into new `Chatbot.<Group>.<key>` rows (e.g. `Chatbot.RateLimit.stream_per_minute`), read exclusively through a new `ChatbotConfigRepository` that calls the *unmodified* `Configuration::getConfig()` and casts each value to its real type (float/int/bool/array) via a typed map declared in the repository itself. `Configuration.php`, `AppServiceProvider::configHandler()`, `ConfigurationsController`, and the admin Blade views are not touched — new rows surface in the existing admin UI automatically via `getprefix()`, with no code changes there.
+
+Why not modify the model/provider instead: doing so was explicitly ruled out to avoid destabilizing every other feature that already depends on `Configuration`'s current behavior (Availability, Site, Shopify, Reading settings), and to avoid the namespace-collision risk of `\Config::set()` silently overriding `config/chatbot.php` file values if a DB row ever matched an existing file key. The trade-off accepted: no request-level caching beyond what `init()` already does, and casting logic lives in application code rather than the data layer — acceptable since `configurations` is already fully re-read every request regardless of chatbot's addition to it.
+
+The chatbot's system-prompt persona text (brand voice, HARD RULES, tool-usage instructions) is explicitly **excluded** from this migration — it stays in git-tracked `system.blade.php`. See [ADR 0007](0007-chatbot-system-prompt-stays-git-tracked.md).

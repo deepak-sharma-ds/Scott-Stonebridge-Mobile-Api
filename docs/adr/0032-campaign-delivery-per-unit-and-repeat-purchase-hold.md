@@ -1,0 +1,7 @@
+# Campaign Delivery is per unit; repeat purchases are held, not sent
+
+**Context**: Campaign Delivery was one per Shopify line item. A bundle or funnel puts each Vip Product on its own line, but a quantity above 1, a second line for the same product, or a later order by the same customer all produced another identical email with no check. Admins also wanted to release, cancel or reschedule one specific extra unit later.
+
+**Decision**: A Campaign Delivery is one per unit of a line item. Only the first unit for a customer (same email) and Campaign Product sends automatically; every further unit becomes its own delivery held in Needs Review as a Repeat Purchase. An earlier delivery in any state except cancelled counts. A single combined entry for the extras was rejected because it cannot be released or rescheduled one unit at a time.
+
+**Consequence**: The unique key moves from line item to line item plus unit number, which needs a migration of existing rows. A bulk purchase can create many held entries, so alerts are digests (see the spec). Refunds consume extra entries first and cancel the first unit only when the whole line is refunded: after each refund every unsent entry whose unit number is above the quantity still unrefunded is cancelled, so an already-sent higher unit never causes unit 1 to be cancelled early. The same remaining-quantity rule drives the live order check before send. A missing customer email holds only unit 1 for that cause; extra units stay Repeat Purchases.

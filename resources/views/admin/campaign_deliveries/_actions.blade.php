@@ -1,7 +1,7 @@
 {{-- Delivery actions: every button maps to one lifecycle transition. --}}
 @php
     $status = $delivery->status;
-    $canSendNow = ! in_array($status, ['sending', 'cancelled'], true);
+    $canSendNow = ! in_array($status, ['sending', 'cancelled', 'needs_review'], true);
     $isUnsent = in_array($status, ['pending', 'failed'], true);
 @endphp
 
@@ -18,6 +18,23 @@
                         data-confirm="{{ $status === 'sent' ? 'Re-send this delivery?' : 'Send this delivery now?' }}">
                     {{ $status === 'sent' ? 'Resend Email' : 'Send Now' }}
                 </button>
+            </form>
+        @endif
+
+        @if($status === 'needs_review')
+            <form action="{{ route('admin.campaign_deliveries.release', $delivery) }}" method="POST"
+                  style="display:flex;flex-direction:column;gap:0.5rem;">
+                @csrf
+                <label class="form-label" style="margin:0;">Release at (optional, empty = now)</label>
+                <input type="datetime-local" name="release_at" class="form-control">
+                <button type="submit" class="btn btn-success" style="width:100%;"
+                        data-confirm="Release this delivery? It will be emailed to the customer.">Release</button>
+            </form>
+
+            <form action="{{ route('admin.campaign_deliveries.cancel', $delivery) }}" method="POST">
+                @csrf
+                <button type="submit" class="btn btn-secondary" style="width:100%;"
+                        data-confirm="Cancel this delivery? No email will be sent.">Cancel</button>
             </form>
         @endif
 

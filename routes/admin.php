@@ -174,11 +174,14 @@ Route::middleware(['auth'])->prefix('admin')->group(function () {
         Route::prefix('campaign-deliveries')->name('campaign_deliveries.')->group(function () {
             Route::get('/', [CampaignDeliveryController::class, 'index'])->name('index');
             Route::get('/export', [CampaignDeliveryController::class, 'export'])->name('export');
+            Route::post('/bulk/release', [CampaignDeliveryController::class, 'bulkRelease'])->name('bulk_release');
+            Route::post('/bulk/cancel', [CampaignDeliveryController::class, 'bulkCancel'])->name('bulk_cancel');
             Route::get('/{delivery}', [CampaignDeliveryController::class, 'show'])->name('show');
             Route::get('/{delivery}/edit', [CampaignDeliveryController::class, 'edit'])->name('edit');
             Route::match(['GET', 'POST'], '/{delivery}/preview', [CampaignDeliveryController::class, 'preview'])->name('preview');
             Route::put('/{delivery}', [CampaignDeliveryController::class, 'update'])->name('update');
             Route::post('/{delivery}/send', [CampaignDeliveryController::class, 'send'])->name('send');
+            Route::post('/{delivery}/release', [CampaignDeliveryController::class, 'release'])->name('release');
             Route::post('/{delivery}/cancel', [CampaignDeliveryController::class, 'cancel'])->name('cancel');
             Route::post('/{delivery}/reactivate', [CampaignDeliveryController::class, 'reactivate'])->name('reactivate');
             Route::post('/{delivery}/mark-sent', [CampaignDeliveryController::class, 'markSent'])->name('mark_sent');

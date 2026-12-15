@@ -10,6 +10,7 @@
         'sent'      => 'success',
         'failed'    => 'danger',
         'cancelled' => 'secondary',
+        'needs_review' => 'warning',
     ];
     $statuses = \App\Models\CampaignDelivery::statusLabels();
     $campaign = $delivery->campaignProduct?->marketingCampaign;
@@ -32,6 +33,8 @@
 
         {{-- Main column --}}
         <div style="display:flex;flex-direction:column;gap:1.25rem;">
+            @include('admin.campaign_deliveries._needs_review', ['delivery' => $delivery])
+
             <div class="card p-4">
                 <h3 style="margin:0 0 1rem;font-size:1rem;">Campaign Pairing</h3>
                 @if($campaign)
@@ -92,11 +95,17 @@
                 <div><dt style="color:var(--text-muted);">Customer</dt><dd style="margin:0.125rem 0 0;color:var(--text-primary);">{{ $delivery->customer_name ?: '—' }}</dd></div>
                 <div><dt style="color:var(--text-muted);">Email</dt><dd style="margin:0.125rem 0 0;color:var(--text-primary);">{{ $delivery->customer_email }}</dd></div>
                 <div><dt style="color:var(--text-muted);">Order</dt><dd style="margin:0.125rem 0 0;color:var(--text-primary);">#{{ $delivery->shopify_order_id }}</dd></div>
-                <div><dt style="color:var(--text-muted);">Line Item</dt><dd style="margin:0.125rem 0 0;color:var(--text-primary);">#{{ $delivery->shopify_line_item_id }}</dd></div>
+                <div><dt style="color:var(--text-muted);">Line Item</dt><dd style="margin:0.125rem 0 0;color:var(--text-primary);">#{{ $delivery->shopify_line_item_id }} (unit {{ $delivery->unit }})</dd></div>
                 <div><dt style="color:var(--text-muted);">Attempts</dt><dd style="margin:0.125rem 0 0;color:var(--text-primary);">{{ $delivery->attempts }}</dd></div>
                 <div><dt style="color:var(--text-muted);">Scheduled</dt><dd style="margin:0.125rem 0 0;color:var(--text-primary);">{{ $delivery->scheduled_at?->format('d M Y H:i') ?? '—' }}</dd></div>
                 <div><dt style="color:var(--text-muted);">Expedited</dt><dd style="margin:0.125rem 0 0;color:var(--text-primary);">{{ $delivery->expedited_at?->format('d M Y H:i') ?? '—' }}</dd></div>
                 <div><dt style="color:var(--text-muted);">Sent</dt><dd style="margin:0.125rem 0 0;color:var(--text-primary);">{{ $delivery->sent_at?->format('d M Y H:i') ?? '—' }}</dd></div>
+                @if($delivery->released_at)
+                    <div><dt style="color:var(--text-muted);">Released by</dt><dd style="margin:0.125rem 0 0;color:var(--text-primary);">{{ $delivery->releasedBy?->name ?? 'Unknown admin' }} ({{ $delivery->released_at->format('d M Y H:i') }})</dd></div>
+                @endif
+                @if($delivery->cancelled_at)
+                    <div><dt style="color:var(--text-muted);">Cancelled by</dt><dd style="margin:0.125rem 0 0;color:var(--text-primary);">{{ $delivery->cancelledBy?->name ?? 'Shopify (order cancelled or refunded)' }} ({{ $delivery->cancelled_at->format('d M Y H:i') }})</dd></div>
+                @endif
                 <div><dt style="color:var(--text-muted);">Fulfilled</dt><dd style="margin:0.125rem 0 0;color:var(--text-primary);">{{ $delivery->fulfilled_at?->format('d M Y H:i') ?? '—' }}</dd></div>
                 <div><dt style="color:var(--text-muted);">Created</dt><dd style="margin:0.125rem 0 0;color:var(--text-primary);">{{ $delivery->created_at?->format('d M Y H:i') }}</dd></div>
             </dl>

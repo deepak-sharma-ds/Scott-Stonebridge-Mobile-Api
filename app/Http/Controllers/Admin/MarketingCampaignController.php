@@ -7,14 +7,17 @@ use App\Http\Requests\MarketingCampaignRequest;
 use App\Models\CampaignDelivery;
 use App\Models\CampaignProduct;
 use App\Models\MarketingCampaign;
+use App\Services\CampaignEmail\CampaignCoverageService;
 use App\Services\CampaignEmail\CampaignLinkGenerator;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Support\Str;
 use Throwable;
 
 class MarketingCampaignController extends Controller
 {
     public function __construct(
-        private readonly CampaignLinkGenerator $linkGenerator
+        private readonly CampaignLinkGenerator $linkGenerator,
+        private readonly CampaignCoverageService $coverage
     ) {}
 
     public function index()
@@ -68,6 +71,7 @@ class MarketingCampaignController extends Controller
             'campaign' => $marketingCampaign,
             'campaignLinks' => $campaignLinks,
             'unsentCounts' => $unsentCounts,
+            'coverage' => $this->coverage->reportForCampaign($marketingCampaign),
         ]);
     }
 
@@ -93,6 +97,14 @@ class MarketingCampaignController extends Controller
 
     public function destroy(MarketingCampaign $marketingCampaign): RedirectResponse
     {
+        $open = CampaignDelivery::open()
+            ->whereIn('campaign_product_id', $marketingCampaign->campaignProducts()->select('id'))
+            ->count();
+
+        if ($open > 0) {
+            return back()->with('error', "Cannot delete this campaign: {$open} ".Str::plural('delivery', $open).' still open (pending, sending or Needs Review). Send, cancel or resolve them first.');
+        }
+
         try {
             $marketingCampaign->delete();
 
