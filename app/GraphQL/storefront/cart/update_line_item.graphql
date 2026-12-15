@@ -16,6 +16,11 @@ mutation updateLineItem(
             id
             quantity
 
+            attributes {
+              key
+              value
+            }
+
             merchandise {
               ... on ProductVariant {
                 id
@@ -53,6 +58,27 @@ mutation updateLineItem(
               subtotalAmount {
                 amount
                 currencyCode
+              }
+              amountPerQuantity {
+                amount
+                currencyCode
+              }
+              compareAtAmountPerQuantity {
+                amount
+                currencyCode
+              }
+            }
+
+            discountAllocations {
+              discountedAmount {
+                amount
+                currencyCode
+              }
+              ... on CartAutomaticDiscountAllocation {
+                title
+              }
+              ... on CartCodeDiscountAllocation {
+                code
               }
             }
           }

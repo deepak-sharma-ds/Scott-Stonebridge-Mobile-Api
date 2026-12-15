@@ -36,6 +36,8 @@ class CartLineItemResource extends BaseApiResource
             'quantity_available' => $this->quantityAvailable,
             'currently_not_in_stock' => $this->currentlyNotInStock,
             'selected_options' => $this->selectedOptions,
+            'cost' => $this->cost,
+            'discount_allocations' => $this->discountAllocations,
         ];
     }
 }

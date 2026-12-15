@@ -424,6 +424,9 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute((int) config('bundles.feed.rate_limit_per_minute', 300))->by('feed:'.$address);
         });
 
+        // Bundle funnels for the mobile app: public, so by the connecting address only (X-Forwarded-For is not trusted here).
+        RateLimiter::for('bundle-offers', fn (Request $request) => Limit::perMinute((int) config('bundles.feed.mobile_rate_limit_per_minute', 120))->by('offers:'.$request->ip()));
+
         // Knowledge FAQ upsert — internal/admin endpoint, IP-bound.
         RateLimiter::for('ai-knowledge', fn (Request $request) => [
             Limit::perMinute($chatbotConfig->rateLimitKnowledgePerMinute())->by('know-ip:'.$request->ip()),

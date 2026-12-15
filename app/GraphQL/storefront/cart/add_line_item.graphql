@@ -58,6 +58,27 @@ mutation addLineItem(
                 amount
                 currencyCode
               }
+              amountPerQuantity {
+                amount
+                currencyCode
+              }
+              compareAtAmountPerQuantity {
+                amount
+                currencyCode
+              }
+            }
+
+            discountAllocations {
+              discountedAmount {
+                amount
+                currencyCode
+              }
+              ... on CartAutomaticDiscountAllocation {
+                title
+              }
+              ... on CartCodeDiscountAllocation {
+                code
+              }
             }
           }
         }

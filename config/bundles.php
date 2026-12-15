@@ -99,6 +99,9 @@ return [
     */
     'feed' => [
         'rate_limit_per_minute' => (int) env('BUNDLE_FEED_RATE_LIMIT', 300),
+        // The mobile API (public, no signature): requests per minute per address, and how long a product's tags and collections are kept.
+        'mobile_rate_limit_per_minute' => (int) env('BUNDLE_OFFERS_RATE_LIMIT', 120),
+        'context_cache_seconds' => 300,
         'max_body_bytes' => 65536,
         'warn_matches' => 25,
         'warn_bytes' => 200000,
