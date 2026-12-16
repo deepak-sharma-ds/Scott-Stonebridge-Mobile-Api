@@ -297,6 +297,9 @@ class FunnelApiController extends Controller
         } catch (Throwable) {
             // Left as failed on purpose; the original error is what the caller reports.
         }
+    }
+
+    /**
      * Non-blocking Coverage Gap warnings: Vip products paired with products the campaign does not cover.
      *
      * @param  array<int, array<string, mixed>>  $items
