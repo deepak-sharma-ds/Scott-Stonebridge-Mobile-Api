@@ -3,6 +3,7 @@
 namespace Tests\Feature\Booking;
 
 use App\Jobs\Booking\ProcessGoogleCalendarSyncJob;
+use App\Jobs\Booking\SyncSlotsToGoogleSubCalendarJob;
 use App\Mail\CalendarCollisionAlertMail;
 use App\Models\AvailabilityDate;
 use App\Models\Configuration;
@@ -1018,5 +1019,114 @@ class GoogleCalendarSyncFeatureTest extends TestCase
         $this->assertTrue($result);
         $this->assertStringContainsString('Booking cancelled.', $patchedDescription);
         $this->assertStringNotContainsString('Booking confirmed.', $patchedDescription);
+    }
+
+    private function rateLimitException(): \Google\Service\Exception
+    {
+        return new \Google\Service\Exception(
+            '{"error":{"errors":[{"reason":"rateLimitExceeded"}],"code":403,"message":"Rate Limit Exceeded"}}',
+            403,
+            null,
+            [['reason' => 'rateLimitExceeded']]
+        );
+    }
+
+    private function bindMockedCalendar(): Google_Service_Calendar_Resource_Events
+    {
+        $mockCalendarService = Mockery::mock(Google_Service_Calendar::class);
+        $mockEvents = Mockery::mock(Google_Service_Calendar_Resource_Events::class);
+        $mockCalendarService->events = $mockEvents;
+
+        $bookingService = app(BookingService::class);
+        $bookingService->setGoogleClient(Mockery::mock(Google_Client::class));
+        $bookingService->setCalendarService($mockCalendarService);
+        $this->app->instance(BookingService::class, $bookingService);
+
+        return $mockEvents;
+    }
+
+    public function test_sync_job_follows_next_page_tokens_and_saves_sync_token_from_last_page(): void
+    {
+        $mockEvents = $this->bindMockedCalendar();
+
+        $pageOne = new Google_Service_Calendar_Events;
+        $pageOne->setItems([]);
+        $pageOne->setNextPageToken('page_2');
+
+        $pageTwo = new Google_Service_Calendar_Events;
+        $pageTwo->setItems([]);
+        $pageTwo->setNextSyncToken('final_sync_token');
+
+        $mockEvents->shouldReceive('listEvents')
+            ->once()
+            ->with('sub_calendar_123', Mockery::on(fn ($p) => ! isset($p['pageToken'])))
+            ->andReturn($pageOne);
+        $mockEvents->shouldReceive('listEvents')
+            ->once()
+            ->with('sub_calendar_123', Mockery::on(fn ($p) => ($p['pageToken'] ?? null) === 'page_2'))
+            ->andReturn($pageTwo);
+
+        (new ProcessGoogleCalendarSyncJob(targetCalendarId: 'sub_calendar_123'))->handle(app(BookingService::class));
+
+        $this->assertSame(
+            'final_sync_token',
+            Configuration::where('name', 'GoogleCalendar.slots_sync_token')->value('value')
+        );
+    }
+
+    public function test_is_rate_limit_error_detects_quota_errors_only(): void
+    {
+        $this->assertTrue(BookingService::isRateLimitError($this->rateLimitException()));
+        $this->assertTrue(BookingService::isRateLimitError(new \Exception('Too many requests', 429)));
+        $this->assertFalse(BookingService::isRateLimitError(new \Exception('Forbidden: not owner', 403)));
+        $this->assertFalse(BookingService::isRateLimitError(new \Exception('Server error', 500)));
+    }
+
+    public function test_sync_job_rethrows_rate_limit_so_queue_retries(): void
+    {
+        $mockEvents = $this->bindMockedCalendar();
+        $mockEvents->shouldReceive('listEvents')->andThrow($this->rateLimitException());
+
+        $this->expectException(\Google\Service\Exception::class);
+
+        (new ProcessGoogleCalendarSyncJob(targetCalendarId: 'primary'))->handle(app(BookingService::class));
+    }
+
+    public function test_sync_job_swallows_non_rate_limit_list_errors(): void
+    {
+        $mockEvents = $this->bindMockedCalendar();
+        $mockEvents->shouldReceive('listEvents')
+            ->andThrow(new \Google\Service\Exception('Backend error', 500));
+
+        (new ProcessGoogleCalendarSyncJob(targetCalendarId: 'primary'))->handle(app(BookingService::class));
+
+        $this->assertDatabaseCount('scheduled_meetings', 0);
+    }
+
+    public function test_project_placeholder_rethrows_rate_limit_only_when_requested(): void
+    {
+        $mockEvents = $this->bindMockedCalendar();
+        $mockEvents->shouldReceive('listEvents')->andReturn(new Google_Service_Calendar_Events);
+        $mockEvents->shouldReceive('insert')->andThrow($this->rateLimitException());
+
+        $bookingService = app(BookingService::class);
+
+        $this->assertNull($bookingService->projectSlotPlaceholder($this->slot1, $this->date, 'sub_calendar_123'));
+
+        $this->expectException(\Google\Service\Exception::class);
+        $bookingService->projectSlotPlaceholder($this->slot1, $this->date, 'sub_calendar_123', true);
+    }
+
+    public function test_slot_projection_job_releases_back_to_queue_when_rate_limited(): void
+    {
+        $mockEvents = $this->bindMockedCalendar();
+        $mockEvents->shouldReceive('listEvents')->andReturn(new Google_Service_Calendar_Events);
+        $mockEvents->shouldReceive('insert')->once()->andThrow($this->rateLimitException());
+
+        $job = new SyncSlotsToGoogleSubCalendarJob(slotIdsToProject: [$this->slot1->id, $this->slot2->id]);
+        $job->withFakeQueueInteractions();
+        $job->handle(app(BookingService::class));
+
+        $job->assertReleased(30);
     }
 }

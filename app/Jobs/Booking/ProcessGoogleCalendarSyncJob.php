@@ -28,6 +28,11 @@ class ProcessGoogleCalendarSyncJob implements ShouldQueue
 
     public int $tries = 3;
 
+    /**
+     * @var array<int, int>
+     */
+    public array $backoff = [60, 180];
+
     public int $timeout = 120;
 
     public function __construct(
@@ -103,16 +108,21 @@ class ProcessGoogleCalendarSyncJob implements ShouldQueue
         }
 
         try {
-            $events = $calendarService->events->listEvents($calId, $optParams);
+            [$items, $nextSyncToken] = $this->listAllEvents($calendarService, $calId, $optParams);
         } catch (Exception $e) {
             if ($e->getCode() === 410) {
                 $log->warning("Sync token expired for calendar {$calId}, falling back to full delta sync");
                 Configuration::updateOrCreate(['name' => $configKey], ['value' => null]);
                 unset($optParams['syncToken']);
                 $optParams['timeMin'] = Carbon::today($tz)->subDays(1)->toRfc3339String();
-                $events = $calendarService->events->listEvents($calId, $optParams);
+                [$items, $nextSyncToken] = $this->listAllEvents($calendarService, $calId, $optParams);
             } else {
                 $log->error("Failed listing calendar events for {$calId}: ".$e->getMessage());
+
+                // Rethrow quota errors so the queue retries with backoff instead of dropping this push.
+                if (BookingService::isRateLimitError($e)) {
+                    throw $e;
+                }
 
                 return;
             }
@@ -122,7 +132,6 @@ class ProcessGoogleCalendarSyncJob implements ShouldQueue
             return;
         }
 
-        $items = $events->getItems() ?: [];
         $log->info('Received '.count($items)." event(s) from calendar {$calId}");
 
         foreach ($items as $event) {
@@ -133,10 +142,28 @@ class ProcessGoogleCalendarSyncJob implements ShouldQueue
             }
         }
 
-        $nextSyncToken = $events->getNextSyncToken();
         if ($nextSyncToken) {
             Configuration::updateOrCreate(['name' => $configKey], ['value' => $nextSyncToken]);
         }
+    }
+
+    /**
+     * List every page of events; Google only returns nextSyncToken on the last page.
+     *
+     * @param  array<string, mixed>  $optParams
+     * @return array{0: array<int, Google_Service_Calendar_Event>, 1: ?string}
+     */
+    protected function listAllEvents(Google_Service_Calendar $calendarService, string $calId, array $optParams): array
+    {
+        $items = [];
+
+        do {
+            $page = $calendarService->events->listEvents($calId, $optParams);
+            array_push($items, ...($page->getItems() ?: []));
+            $optParams['pageToken'] = $page->getNextPageToken();
+        } while (! empty($optParams['pageToken']));
+
+        return [$items, $page->getNextSyncToken()];
     }
 
     /**

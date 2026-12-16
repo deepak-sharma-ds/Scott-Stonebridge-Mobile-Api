@@ -625,7 +625,7 @@ class BookingService
     /**
      * Project an open TimeSlot as a visual 🟢 Available placeholder on the sub-calendar.
      */
-    public function projectSlotPlaceholder(TimeSlot $slot, AvailabilityDate $date, ?string $calendarId = null): ?string
+    public function projectSlotPlaceholder(TimeSlot $slot, AvailabilityDate $date, ?string $calendarId = null, bool $throwOnRateLimit = false): ?string
     {
         $calendarId = $calendarId ?: ($this->getSlotsCalendarId() ?? $this->getOrCreateSubCalendar());
         if (! $calendarId) {
@@ -699,8 +699,21 @@ class BookingService
         } catch (\Throwable $e) {
             Log::channel('appointment_slots')->error("Failed projecting placeholder for slot {$slot->id}: ".$e->getMessage());
 
+            if ($throwOnRateLimit && self::isRateLimitError($e)) {
+                throw $e;
+            }
+
             return null;
         }
+    }
+
+    /**
+     * Whether a Google API exception is a rate-limit / quota error (HTTP 429, or 403 rateLimitExceeded).
+     */
+    public static function isRateLimitError(\Throwable $e): bool
+    {
+        return $e->getCode() === 429
+            || ($e->getCode() === 403 && preg_match('/rate\s?limit|quota/i', $e->getMessage()) === 1);
     }
 
     /**
