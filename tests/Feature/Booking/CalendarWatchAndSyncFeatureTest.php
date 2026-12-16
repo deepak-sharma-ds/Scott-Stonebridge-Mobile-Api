@@ -294,6 +294,7 @@ class CalendarWatchAndSyncFeatureTest extends TestCase
 
         $mockEventsList = Mockery::mock(Google_Service_Calendar_Events::class);
         $mockEventsList->shouldReceive('getItems')->andReturn([]);
+        $mockEventsList->shouldReceive('getNextPageToken')->andReturn(null);
         $mockEventsList->shouldReceive('getNextSyncToken')->andReturn('new_delta_sync_token_456');
 
         $mockEvents->shouldReceive('listEvents')

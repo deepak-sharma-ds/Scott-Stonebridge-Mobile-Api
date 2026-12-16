@@ -724,7 +724,7 @@ class GoogleCalendarSyncFeatureTest extends TestCase
             ->with('primary', Mockery::any())
             ->andReturn(new Google_Service_Calendar_Events);
 
-        // Verify that insert into primary is called with ['sendUpdates' => 'none'] to avoid duplicate emails
+        // Insert into primary notifies the guest ('all') so they receive the 🔴 invitation with the Meet link
         $mockEvents->shouldReceive('insert')
             ->once()
             ->with('primary', Mockery::on(function ($evt) {
@@ -733,7 +733,7 @@ class GoogleCalendarSyncFeatureTest extends TestCase
                     && str_contains($evt->getDescription(), 'Name: Ajay Yadav')
                     && str_contains($evt->getDescription(), 'Phone: +919265840386');
             }), Mockery::on(function ($params) {
-                return isset($params['sendUpdates']) && $params['sendUpdates'] === 'none';
+                return isset($params['sendUpdates']) && $params['sendUpdates'] === 'all';
             }))
             ->andReturnUsing(function ($cal, $evt) {
                 $evt->setId('promoted_pri_html_123');
@@ -744,7 +744,7 @@ class GoogleCalendarSyncFeatureTest extends TestCase
 
         $mockEvents->shouldReceive('delete')
             ->once()
-            ->with('sub_calendar_123', 'html_placeholder_001', Mockery::any())
+            ->with('sub_calendar_123', 'html_placeholder_001', ['sendUpdates' => 'all'])
             ->andReturn(null);
 
         $job = new ProcessGoogleCalendarSyncJob;
@@ -1074,6 +1074,117 @@ class GoogleCalendarSyncFeatureTest extends TestCase
         );
     }
 
+    private function mockDeletedPlaceholderSync(TimeSlot $slot): Google_Service_Calendar_Resource_Events
+    {
+        $mockEvents = $this->bindMockedCalendar();
+
+        $cancelled = new Google_Service_Calendar_Event;
+        $cancelled->setId('deleted_placeholder_1');
+        $cancelled->setStatus('cancelled');
+
+        $syncPage = new Google_Service_Calendar_Events;
+        $syncPage->setItems([$cancelled]);
+        $syncPage->setNextSyncToken('after_delete');
+
+        $mockEvents->shouldReceive('listEvents')
+            ->with('sub_calendar_123', Mockery::on(fn ($p) => ! isset($p['privateExtendedProperty'])))
+            ->andReturn($syncPage);
+        $mockEvents->shouldReceive('listEvents')
+            ->with('sub_calendar_123', Mockery::on(fn ($p) => isset($p['privateExtendedProperty'])))
+            ->andReturn(new Google_Service_Calendar_Events);
+
+        $deleted = new Google_Service_Calendar_Event;
+        $deleted->setId('deleted_placeholder_1');
+        $deleted->setStatus('cancelled');
+        $deleted->setExtendedProperties(new Google_Service_Calendar_EventExtendedProperties([
+            'private' => ['slot_id' => (string) $slot->id, 'is_placeholder' => 'true'],
+        ]));
+        $mockEvents->shouldReceive('get')
+            ->with('sub_calendar_123', 'deleted_placeholder_1')
+            ->andReturn($deleted);
+
+        return $mockEvents;
+    }
+
+    public function test_deleting_open_placeholder_in_google_restores_it(): void
+    {
+        $mockEvents = $this->mockDeletedPlaceholderSync($this->slot1);
+        $mockEvents->shouldReceive('insert')->once()->andReturn(new Google_Service_Calendar_Event(['id' => 'restored_1']));
+
+        (new ProcessGoogleCalendarSyncJob(targetCalendarId: 'sub_calendar_123'))->handle(app(BookingService::class));
+    }
+
+    public function test_deleting_multi_slot_meeting_in_google_cancels_it_and_releases_blocked_slots(): void
+    {
+        $meeting = ScheduledMeeting::create([
+            'user_id' => $this->user->id,
+            'name' => 'Long Customer',
+            'email' => 'long@example.com',
+            'phone' => '',
+            'datetime' => Carbon::parse("{$this->tomorrowStr} 10:00:00", 'Europe/London'),
+            'meeting_link' => 'pending',
+            'event_id' => 'evt_multi',
+            'status' => 'confirmed',
+            'availability_date_id' => $this->date->id,
+            'time_slot_id' => $this->slot1->id,
+        ]);
+        $block = ScheduledMeeting::create([
+            'user_id' => $this->user->id,
+            'name' => 'Long Customer (Extended Block)',
+            'email' => 'long@example.com',
+            'phone' => '',
+            'datetime' => Carbon::parse("{$this->tomorrowStr} 10:30:00", 'Europe/London'),
+            'meeting_link' => 'pending',
+            'event_id' => 'evt_multi_block_'.$this->slot2->id,
+            'status' => 'blocked_by_calendar',
+            'availability_date_id' => $this->date->id,
+            'time_slot_id' => $this->slot2->id,
+        ]);
+
+        $mockEvents = $this->bindMockedCalendar();
+
+        $cancelled = new Google_Service_Calendar_Event;
+        $cancelled->setId('evt_multi');
+        $cancelled->setStatus('cancelled');
+        $page = new Google_Service_Calendar_Events;
+        $page->setItems([$cancelled]);
+        $page->setNextSyncToken('after_cancel');
+
+        $mockEvents->shouldReceive('listEvents')
+            ->with('primary', Mockery::any())
+            ->andReturn($page);
+        $mockEvents->shouldReceive('listEvents')
+            ->with('sub_calendar_123', Mockery::any())
+            ->andReturn(new Google_Service_Calendar_Events);
+        $mockEvents->shouldReceive('insert')->twice()->andReturn(new Google_Service_Calendar_Event(['id' => 'restored']));
+
+        (new ProcessGoogleCalendarSyncJob(targetCalendarId: 'primary'))->handle(app(BookingService::class));
+
+        $this->assertSame('cancelled', $meeting->fresh()->status);
+        $this->assertSame('cancelled', $block->fresh()->status);
+    }
+
+    public function test_deleted_placeholder_of_booked_slot_is_not_restored(): void
+    {
+        ScheduledMeeting::create([
+            'user_id' => $this->user->id,
+            'name' => 'Booked Customer',
+            'email' => 'booked@example.com',
+            'phone' => '',
+            'datetime' => Carbon::parse("{$this->tomorrowStr} 10:00:00", 'Europe/London'),
+            'meeting_link' => 'pending',
+            'event_id' => 'evt_booked',
+            'status' => 'confirmed',
+            'availability_date_id' => $this->date->id,
+            'time_slot_id' => $this->slot1->id,
+        ]);
+
+        $mockEvents = $this->mockDeletedPlaceholderSync($this->slot1);
+        $mockEvents->shouldReceive('insert')->never();
+
+        (new ProcessGoogleCalendarSyncJob(targetCalendarId: 'sub_calendar_123'))->handle(app(BookingService::class));
+    }
+
     public function test_is_rate_limit_error_detects_quota_errors_only(): void
     {
         $this->assertTrue(BookingService::isRateLimitError($this->rateLimitException()));
@@ -1115,6 +1226,41 @@ class GoogleCalendarSyncFeatureTest extends TestCase
 
         $this->expectException(\Google\Service\Exception::class);
         $bookingService->projectSlotPlaceholder($this->slot1, $this->date, 'sub_calendar_123', true);
+    }
+
+    public function test_multi_day_projection_range_is_split_into_one_job_per_date(): void
+    {
+        Queue::fake();
+
+        $dayTwo = Carbon::parse($this->tomorrowStr)->addDay()->toDateString();
+        $dayThree = Carbon::parse($this->tomorrowStr)->addDays(2)->toDateString();
+        AvailabilityDate::create(['user_id' => $this->user->id, 'date' => $dayTwo]);
+        AvailabilityDate::create(['user_id' => $this->user->id, 'date' => $dayThree]);
+
+        (new SyncSlotsToGoogleSubCalendarJob(startDate: $this->tomorrowStr, endDate: $dayThree))
+            ->handle(app(BookingService::class));
+
+        Queue::assertPushed(SyncSlotsToGoogleSubCalendarJob::class, 3);
+        foreach ([$this->tomorrowStr, $dayTwo, $dayThree] as $day) {
+            Queue::assertPushed(
+                SyncSlotsToGoogleSubCalendarJob::class,
+                fn ($job) => $job->startDate === $day && $job->endDate === $day
+            );
+        }
+    }
+
+    public function test_single_day_projection_runs_inline_without_splitting(): void
+    {
+        Queue::fake();
+
+        $mockEvents = $this->bindMockedCalendar();
+        $mockEvents->shouldReceive('listEvents')->andReturn(new Google_Service_Calendar_Events);
+        $mockEvents->shouldReceive('insert')->twice()->andReturn(new Google_Service_Calendar_Event(['id' => 'p']));
+
+        (new SyncSlotsToGoogleSubCalendarJob(startDate: $this->tomorrowStr, endDate: $this->tomorrowStr))
+            ->handle(app(BookingService::class));
+
+        Queue::assertNothingPushed();
     }
 
     public function test_slot_projection_job_releases_back_to_queue_when_rate_limited(): void

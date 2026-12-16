@@ -118,8 +118,9 @@ GOOGLE_SLOTS_CALENDAR_NAME="Stonebridge - Available Slots"
 GOOGLE_CALENDAR_WEBHOOK_URL="https://your-tunnel.ngrok-free.app/webhook/google-calendar"
 GOOGLE_CALENDAR_CHANNEL_TOKEN="make_a_random_secure_secret_token_here_32_chars"
 
-# Admin alert recipient
+# Admin alert recipients (set BOTH: collision alerts read CONTACT_ADMIN_EMAIL, watch-renewal alerts read ADMIN_EMAIL)
 ADMIN_EMAIL="your-email@example.com"
+CONTACT_ADMIN_EMAIL="your-email@example.com"
 
 # Shopify Booking Targeting (comma-separated IDs, Handles, or SKUs for testing)
 SHOPIFY_BOOKING_PRODUCT_IDS="101,202"
@@ -245,7 +246,7 @@ When deploying to production, follow this checklist:
   - Ensure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` use production values.
   - Set `GOOGLE_CALENDAR_WEBHOOK_URL=https://production-domain.com/webhook/google-calendar`.
   - Set `SHOPIFY_BOOKING_HMAC_ENABLED=true` and configure `SHOPIFY_BOOKING_WEBHOOK_SECRET`.
-  - Set `ADMIN_EMAIL` to Scott's email for collision and renewal alert notifications.
+  - Set `ADMIN_EMAIL` and `CONTACT_ADMIN_EMAIL` to Scott's email (renewal alerts and collision alerts read different keys).
 - [ ] **Cron Configuration**:
   Verify the Laravel scheduler is running in `/etc/crontab`:
   ```bash
@@ -255,10 +256,11 @@ When deploying to production, follow this checklist:
   - `calendar:renew-watch` (Daily at midnight).
   - `calendar:sync-delta` (Every 30 minutes).
 - [ ] **Queue Worker**:
-  Ensure a background queue worker is active (e.g. via Supervisor):
+  Ensure a background queue worker is active (e.g. via Supervisor) **and that it processes the `default` queue**. The calendar jobs (`ProcessGoogleCalendarSyncJob`, `SyncSlotsToGoogleSubCalendarJob`) have no named queue, so a worker started with only named queues (`--queue=shopify-webhooks,readings,...`) never runs them:
   ```bash
-  php artisan queue:work --tries=3 --timeout=120
+  php artisan queue:work --queue=default --tries=3 --timeout=120
   ```
+  After every deployment that touches calendar code, run `php artisan queue:restart` so long-running workers load the new code.
 - [ ] **Run Setup Command Once on Deployment**:
   ```bash
   php artisan calendar:setup
@@ -296,6 +298,7 @@ When deploying to production, follow this checklist:
 3. **Delete the slot** in the Admin dashboard.
    - In background, `SyncSlotsToGoogleSubCalendarJob` runs.
    - Refresh Google Calendar -> see `🟢 Available (15:00 - 15:30)` removed.
+4. **Generate a multi-day range** (Availability Templates → Generate Slots). The log shows one `Split … into N per-date job(s)` line, then one `Finished sync successfully` line per date. Past dates are never projected. Use this (not `calendar:setup`) to re-project a large range such as the rest of a month.
 
 ---
 
@@ -332,6 +335,9 @@ Simulate a customer completing an order on Shopify:
 ---
 
 ### Scenario 4: Scott Books Directly from Google Calendar (Dual-Entry)
+**Option A (green placeholder):** open a `🟢 Available` entry on the sub-calendar and add a guest. Expected: a `scheduled_meetings` row, a 🔴 event with a Meet link on the primary calendar, and the placeholder deleted. The guest receives Google's original 🟢 invitation immediately, then the 🔴 invitation, and the 🟢 one is cancelled (conversion uses `sendUpdates: 'all'`). The meeting only appears if the delta sync reaches the event (all pages are read); log line: `Sub-calendar placeholder conversion detected`.
+
+**Option B (direct on primary):**
 1. In your Google Calendar app, navigate to a future date with open slots.
 2. Create an event **directly on your Primary Calendar** at the exact time of an open slot (e.g., 11:00 - 11:30 tomorrow) with title `Coffee with VIP Client` and add attendee `vip@example.com`.
 3. Save the event.
@@ -361,11 +367,20 @@ Simulate a customer completing an order on Shopify:
    - Google sends push webhook.
    - Laravel soft-cancels the meeting: `scheduled_meetings.status = 'cancelled'`.
    - The `🟢 Available` placeholder immediately reappears on `Stonebridge - Available Slots`.
+   - For a multi-slot meeting (> 30 min), the linked `blocked_by_calendar` rows are cancelled too and every covered slot gets its placeholder back.
 2. **Admin Panel Side**:
    - Go to `/admin/scheduled-meetings` and click **Cancel/Close** on a booking.
    - The meeting is soft-cancelled in the database.
    - Google Calendar primary event is deleted with `sendUpdates: 'all'` (customer gets official Google cancellation email).
    - The `🟢 Available` placeholder reappears on the secondary sub-calendar.
+
+---
+
+### Scenario 6b: Scott Deletes an Open Green Slot
+1. In Google Calendar, delete a `🟢 Available` entry on `Stonebridge - Available Slots` (a slot with no booking).
+2. After the push (or next delta sync) the log shows `Restoring placeholder for slot N deleted from the sub-calendar` and the green entry reappears. The slot stays open in Admin and on the storefront.
+3. Deleting the green entry of a **booked** slot restores nothing (the slot is occupied). Deleting the **meeting** itself is Scenario 6.
+4. If the log instead shows `Could not read deleted sub-calendar event …`, Google did not return the deleted event; re-project the date from Admin → Generate.
 
 ---
 
@@ -386,7 +401,8 @@ Test the console maintenance commands:
    php artisan calendar:sync-delta --now
    ```
    - Queries Google Calendar for any changes since the last `sync_token`.
-   - Reconciles any changes and updates `GoogleCalendar.primary_sync_token` in `configurations`.
+   - Reconciles any changes and updates `GoogleCalendar.primary_sync_token` / `GoogleCalendar.slots_sync_token` in `configurations`.
+   - Reads every page of results; the token is saved only after the last page. A log line `Received N event(s)` with N exactly 250 and no token update indicates the pre-pagination bug.
 
 ---
 
@@ -398,4 +414,7 @@ Test the console maintenance commands:
 | Placeholders not showing on mobile | Secondary calendar is hidden or unchecked. | Open Google Calendar Mobile App > Settings > Tap `Stonebridge - Available Slots` > Enable **Sync**. |
 | Webhook returns 403 Forbidden | `GOOGLE_CALENDAR_CHANNEL_TOKEN` does not match the header token. | Ensure `.env` has matching token or leave token empty in `.env` during local testing. |
 | Webhooks not arriving locally | Localhost is not publicly accessible to Google. | Run `ngrok http 8000`, set `GOOGLE_CALENDAR_WEBHOOK_URL` to your ngrok URL, and re-run `php artisan calendar:renew-watch --force`. |
+| Booking made from Google never appears in Scheduled Meetings | (1) Sync read only the first page of events (older code), (2) queue worker not running the `default` queue or not restarted after deploy, (3) watch channel expired / wrong token, (4) event start does not exactly match a slot. | Check `appointment_slots.log` for `push notification received`, `Received N event(s)` and `Sub-calendar placeholder conversion detected` / `Ignoring`. Run `php artisan queue:restart`; inspect `jobs` and `failed_jobs`; run `calendar:renew-watch --force`. |
+| `Rate Limit Exceeded` (403 `usageLimits`) in the log | Bulk projection exceeded Google's per-user quota; the quota is shared with sync. | Projection now pauses between calls, releases itself for 30s, and splits ranges per date. Avoid `calendar:setup` for large ranges; use Admin → Generate. |
+| Slots missing from Google for some dates | Dates before today are never projected; slots created by the `GenerateWeeklyAppoinmentSlots` command are not projected; a green slot was deleted before restoration existed. | Re-run Admin → Generate for the missing future range. |
 | Collision email not received | Mail driver is set to `log` or `smtp` credentials invalid. | Check `storage/logs/laravel.log` or set `MAIL_MAILER=log` to inspect sent mail locally. |

@@ -12,6 +12,7 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
+use Psr\Log\LoggerInterface;
 
 class SyncSlotsToGoogleSubCalendarJob implements ShouldQueue
 {
@@ -96,7 +97,13 @@ class SyncSlotsToGoogleSubCalendarJob implements ShouldQueue
                 $today = Carbon::today(config('app.timezone', 'Europe/London'))->toDateString();
                 $effectiveStart = max($this->startDate, $today);
 
-                if ($effectiveStart <= $this->endDate) {
+                if ($effectiveStart < $this->endDate) {
+                    $this->dispatchPerDate($effectiveStart, $log);
+
+                    return;
+                }
+
+                if ($effectiveStart === $this->endDate) {
                     $dates = AvailabilityDate::whereDate('date', '>=', $effectiveStart)
                         ->whereDate('date', '<=', $this->endDate)
                         ->with(['timeSlots' => function ($query) {
@@ -135,6 +142,26 @@ class SyncSlotsToGoogleSubCalendarJob implements ShouldQueue
 
             throw $e;
         }
+    }
+
+    /**
+     * Split a multi-day range into one small job per date so no single job outlives the worker timeout
+     * and a failed day retries on its own.
+     */
+    protected function dispatchPerDate(string $effectiveStart, LoggerInterface $log): void
+    {
+        $days = AvailabilityDate::whereDate('date', '>=', $effectiveStart)
+            ->whereDate('date', '<=', $this->endDate)
+            ->orderBy('date')
+            ->pluck('date')
+            ->map(fn ($date) => Carbon::parse($date)->toDateString())
+            ->unique();
+
+        foreach ($days as $day) {
+            self::dispatch(startDate: $day, endDate: $day);
+        }
+
+        $log->info("SyncSlotsToGoogleSubCalendarJob: Split {$effectiveStart} to {$this->endDate} into {$days->count()} per-date job(s)");
     }
 
     /**
