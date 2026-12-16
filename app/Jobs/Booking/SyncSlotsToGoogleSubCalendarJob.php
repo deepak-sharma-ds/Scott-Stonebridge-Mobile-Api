@@ -6,14 +6,13 @@ use App\Models\AvailabilityDate;
 use App\Models\TimeSlot;
 use App\Services\BookingService;
 use Carbon\Carbon;
-use Google\Service\Exception as GoogleServiceException;
-use Google_Service_Exception;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
+use Psr\Log\LoggerInterface;
 
 class SyncSlotsToGoogleSubCalendarJob implements ShouldQueue
 {
@@ -23,6 +22,11 @@ class SyncSlotsToGoogleSubCalendarJob implements ShouldQueue
      * The number of times the job may be attempted.
      */
     public int $tries = 5;
+
+    /**
+     * Pause between Google API calls so bulk projection stays under the per-user quota.
+     */
+    private const CALL_DELAY_MICROSECONDS = 100000;
 
     /**
      * The number of seconds to wait before retrying the job.
@@ -81,7 +85,8 @@ class SyncSlotsToGoogleSubCalendarJob implements ShouldQueue
 
                     foreach ($slots as $slot) {
                         if ($slot->availabilityDate) {
-                            $bookingService->projectSlotPlaceholder($slot, $slot->availabilityDate, $slotsCalendarId);
+                            $bookingService->projectSlotPlaceholder($slot, $slot->availabilityDate, $slotsCalendarId, true);
+                            usleep(self::CALL_DELAY_MICROSECONDS);
                         }
                     }
                 }
@@ -92,7 +97,13 @@ class SyncSlotsToGoogleSubCalendarJob implements ShouldQueue
                 $today = Carbon::today(config('app.timezone', 'Europe/London'))->toDateString();
                 $effectiveStart = max($this->startDate, $today);
 
-                if ($effectiveStart <= $this->endDate) {
+                if ($effectiveStart < $this->endDate) {
+                    $this->dispatchPerDate($effectiveStart, $log);
+
+                    return;
+                }
+
+                if ($effectiveStart === $this->endDate) {
                     $dates = AvailabilityDate::whereDate('date', '>=', $effectiveStart)
                         ->whereDate('date', '<=', $this->endDate)
                         ->with(['timeSlots' => function ($query) {
@@ -111,7 +122,8 @@ class SyncSlotsToGoogleSubCalendarJob implements ShouldQueue
 
                     foreach (array_chunk($allSlots, 50) as $chunk) {
                         foreach ($chunk as $item) {
-                            $bookingService->projectSlotPlaceholder($item['slot'], $item['date'], $slotsCalendarId);
+                            $bookingService->projectSlotPlaceholder($item['slot'], $item['date'], $slotsCalendarId, true);
+                            usleep(self::CALL_DELAY_MICROSECONDS);
                         }
                     }
                 }
@@ -133,20 +145,30 @@ class SyncSlotsToGoogleSubCalendarJob implements ShouldQueue
     }
 
     /**
+     * Split a multi-day range into one small job per date so no single job outlives the worker timeout
+     * and a failed day retries on its own.
+     */
+    protected function dispatchPerDate(string $effectiveStart, LoggerInterface $log): void
+    {
+        $days = AvailabilityDate::whereDate('date', '>=', $effectiveStart)
+            ->whereDate('date', '<=', $this->endDate)
+            ->orderBy('date')
+            ->pluck('date')
+            ->map(fn ($date) => Carbon::parse($date)->toDateString())
+            ->unique();
+
+        foreach ($days as $day) {
+            self::dispatch(startDate: $day, endDate: $day);
+        }
+
+        $log->info("SyncSlotsToGoogleSubCalendarJob: Split {$effectiveStart} to {$this->endDate} into {$days->count()} per-date job(s)");
+    }
+
+    /**
      * Check if exception is a rate limit or quota exceeded error.
      */
     protected function isRateLimited(\Throwable $e): bool
     {
-        if ($e->getCode() === 429) {
-            return true;
-        }
-
-        if ($e instanceof Google_Service_Exception || $e instanceof GoogleServiceException) {
-            if ($e->getCode() === 403 && str_contains(strtolower($e->getMessage()), 'ratelimitexceeded')) {
-                return true;
-            }
-        }
-
-        return false;
+        return BookingService::isRateLimitError($e);
     }
 }

@@ -103,9 +103,69 @@ class CampaignDeliveryAdminService
      *
      * @throws RuntimeException when the delivery is being sent right now
      */
-    public function cancel(CampaignDelivery $delivery): bool
+    public function cancel(CampaignDelivery $delivery, ?int $adminId = null): bool
     {
-        return $this->lifecycle->cancel($delivery);
+        return $this->lifecycle->cancel($delivery, $adminId);
+    }
+
+    /**
+     * Release a held delivery now (`$releaseAt` null) or at a chosen time.
+     *
+     * @throws RuntimeException when it cannot be released
+     */
+    public function release(CampaignDelivery $delivery, ?string $releaseAt = null, ?int $adminId = null): void
+    {
+        $this->lifecycle->release($delivery, $this->parseDate($releaseAt), $adminId);
+    }
+
+    /**
+     * Release many held deliveries. Each one goes through the same checks as a
+     * single release; any that cannot be released is skipped with its reason
+     * and the rest proceed.
+     *
+     * @param  array<int,int>  $ids
+     * @return array{released:int, skipped: array<int,string>} skipped is keyed by delivery id
+     */
+    public function bulkRelease(array $ids, ?string $releaseAt = null, ?int $adminId = null): array
+    {
+        $result = ['released' => 0, 'skipped' => []];
+
+        foreach (CampaignDelivery::query()->whereIn('id', $ids)->get() as $delivery) {
+            try {
+                $this->release($delivery, $releaseAt, $adminId);
+                $result['released']++;
+            } catch (RuntimeException $e) {
+                $result['skipped'][$delivery->id] = $e->getMessage();
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Cancel many held or unsent deliveries; any that cannot be cancelled is
+     * skipped with its reason.
+     *
+     * @param  array<int,int>  $ids
+     * @return array{cancelled:int, skipped: array<int,string>} skipped is keyed by delivery id
+     */
+    public function bulkCancel(array $ids, ?int $adminId = null): array
+    {
+        $result = ['cancelled' => 0, 'skipped' => []];
+
+        foreach (CampaignDelivery::query()->whereIn('id', $ids)->get() as $delivery) {
+            try {
+                if ($this->cancel($delivery, $adminId)) {
+                    $result['cancelled']++;
+                } else {
+                    $result['skipped'][$delivery->id] = 'Already sent or cancelled.';
+                }
+            } catch (RuntimeException $e) {
+                $result['skipped'][$delivery->id] = $e->getMessage();
+            }
+        }
+
+        return $result;
     }
 
     /**
@@ -150,7 +210,14 @@ class CampaignDeliveryAdminService
             return false;
         }
 
+        $wasHeld = $delivery->isNeedsReview();
+        $orderId = (int) $delivery->shopify_order_id;
+
         $delivery->delete();
+
+        if ($wasHeld) {
+            $this->lifecycle->syncReviewTag($orderId);
+        }
 
         return true;
     }
@@ -244,6 +311,7 @@ class CampaignDeliveryAdminService
             ->search($filters['search'] ?? null)
             ->engagement($filters['engagement'] ?? null)
             ->campaign(! empty($filters['campaign']) ? (int) $filters['campaign'] : null)
+            ->when(($filters['review'] ?? '') === 'past_reminders', fn ($q) => $q->heldPastReminders())
             ->when(! empty($filters['from']), fn ($q) => $q->whereDate('created_at', '>=', $filters['from']))
             ->when(! empty($filters['to']), fn ($q) => $q->whereDate('created_at', '<=', $filters['to']));
     }

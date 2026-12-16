@@ -100,6 +100,11 @@ Schedule::command('campaign-emails:dispatch-due')
     ->withoutOverlapping(5)
     ->name('campaign-emails-dispatch-due');
 
+Schedule::command('campaign-emails:send-review-reminders')
+    ->hourly()
+    ->withoutOverlapping(10)
+    ->name('campaign-emails-review-reminders');
+
 Schedule::command('email-automation:health')
     ->everyFiveMinutes()
     ->name('email-automation-health');

@@ -30,7 +30,7 @@ yarn-error.log
 /.ai
 /.kiro
 /postman
-/docs
+# /docs
 /scripts
 # /tests
 /.zed

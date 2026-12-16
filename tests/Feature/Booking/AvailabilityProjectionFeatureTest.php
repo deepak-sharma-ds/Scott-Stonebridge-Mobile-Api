@@ -277,7 +277,7 @@ class AvailabilityProjectionFeatureTest extends TestCase
         // Expect projectSlotPlaceholder called ONLY for openSlot (bookedSlot ignored)
         $mockBookingService->shouldReceive('projectSlotPlaceholder')
             ->once()
-            ->with(Mockery::on(fn ($slot) => $slot->id === $this->openSlot->id), Mockery::any(), 'sub_calendar_123')
+            ->with(Mockery::on(fn ($slot) => $slot->id === $this->openSlot->id), Mockery::any(), 'sub_calendar_123', true)
             ->andReturn('new_placeholder_evt');
 
         // Expect removeSlotPlaceholder called for pruned ID 999

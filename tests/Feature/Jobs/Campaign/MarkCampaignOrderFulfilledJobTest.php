@@ -45,7 +45,7 @@ class MarkCampaignOrderFulfilledJobTest extends TestCase
         $this->mock(OrderFulfillmentServiceInterface::class, function ($mock) use ($delivery) {
             $mock->shouldReceive('fulfillLineItems')
                 ->once()
-                ->with(9001, [$delivery->shopify_line_item_id], false)
+                ->with(9001, [$delivery->shopify_line_item_id], false, 1)
                 ->andReturn(['fulfilled' => true, 'fulfillment_id' => 'gid://shopify/Fulfillment/1', 'status' => 'SUCCESS']);
         });
 

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\NeedsReviewReason;
 use App\Models\Concerns\HasTrackingToken;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -24,9 +25,17 @@ class CampaignDelivery extends Model
 
     public const STATUS_CANCELLED = 'cancelled';
 
+    /**
+     * Held for a human: the delivery cannot be resolved to exactly one active
+     * Campaign Response. Never sent, fulfilled or retried automatically.
+     */
+    public const STATUS_NEEDS_REVIEW = 'needs_review';
+
     protected $fillable = [
         'shopify_order_id',
         'shopify_line_item_id',
+        'unit',
+        'line_refunded_quantity',
         'campaign_product_id',
         'customer_email',
         'customer_name',
@@ -37,6 +46,15 @@ class CampaignDelivery extends Model
         'fulfilled_at',
         'attempts',
         'error_message',
+        'review_reason',
+        'review_message',
+        'needs_review_at',
+        'review_reminders_sent',
+        'last_review_reminder_at',
+        'released_by',
+        'released_at',
+        'cancelled_by',
+        'cancelled_at',
         'claim_token',
         'claimed_at',
         'release_count',
@@ -60,12 +78,20 @@ class CampaignDelivery extends Model
         return [
             'shopify_order_id' => 'integer',
             'shopify_line_item_id' => 'integer',
+            'unit' => 'integer',
+            'line_refunded_quantity' => 'integer',
             'attempts' => 'integer',
             'sent_at' => 'datetime',
             'scheduled_at' => 'datetime',
             'expedited_at' => 'datetime',
             'fulfilled_at' => 'datetime',
             'claimed_at' => 'datetime',
+            'review_reason' => NeedsReviewReason::class,
+            'needs_review_at' => 'datetime',
+            'review_reminders_sent' => 'integer',
+            'last_review_reminder_at' => 'datetime',
+            'released_at' => 'datetime',
+            'cancelled_at' => 'datetime',
             'release_count' => 'integer',
             'sent_manually' => 'boolean',
             'send_history' => 'array',
@@ -105,6 +131,58 @@ class CampaignDelivery extends Model
         }
 
         return $updated === 1;
+    }
+
+    /** The admin who released this delivery from Needs Review. */
+    public function releasedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'released_by');
+    }
+
+    /** The admin who cancelled this delivery. */
+    public function cancelledBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'cancelled_by');
+    }
+
+    public function isNeedsReview(): bool
+    {
+        return $this->status === self::STATUS_NEEDS_REVIEW;
+    }
+
+    /** Some, but not all, units of this delivery's order line were refunded. */
+    public function isPartlyRefunded(): bool
+    {
+        return $this->line_refunded_quantity > 0 && $this->status !== self::STATUS_CANCELLED;
+    }
+
+    /**
+     * Deliveries that still depend on their Campaign Product pairing: not yet
+     * sent, failed or cancelled.
+     */
+    public function scopeOpen(Builder $query): Builder
+    {
+        return $query->whereIn('status', [
+            self::STATUS_PENDING,
+            self::STATUS_GENERATED,
+            self::STATUS_SENDING,
+            self::STATUS_NEEDS_REVIEW,
+        ]);
+    }
+
+    public function scopeNeedsReview(Builder $query): Builder
+    {
+        return $query->where('status', self::STATUS_NEEDS_REVIEW);
+    }
+
+    /**
+     * Needs Review entries that have been through every configured reminder
+     * (the long-waiting ones).
+     */
+    public function scopeHeldPastReminders(Builder $query): Builder
+    {
+        return $query->where('status', self::STATUS_NEEDS_REVIEW)
+            ->where('review_reminders_sent', '>=', count((array) config('campaign_email.review.reminder_hours', [])));
     }
 
     /**
@@ -174,6 +252,7 @@ class CampaignDelivery extends Model
             self::STATUS_SENT => 'Sent',
             self::STATUS_FAILED => 'Failed',
             self::STATUS_CANCELLED => 'Cancelled',
+            self::STATUS_NEEDS_REVIEW => 'Needs Review',
         ];
     }
 }

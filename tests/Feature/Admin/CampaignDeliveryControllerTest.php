@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Admin;
 
+use App\Enums\NeedsReviewReason;
 use App\Jobs\Campaign\SendCampaignEmailJob;
 use App\Models\CampaignDelivery;
 use App\Models\CampaignProduct;
@@ -72,6 +73,61 @@ class CampaignDeliveryControllerTest extends TestCase
         $response->assertOk();
         $response->assertSee('Failed Buyer');
         $response->assertDontSee('Sent Buyer');
+    }
+
+    public function test_index_shows_the_needs_review_marker_reason_and_filters_by_it(): void
+    {
+        $this->delivery([
+            'shopify_line_item_id' => 601,
+            'customer_name' => 'Held Buyer',
+            'status' => CampaignDelivery::STATUS_NEEDS_REVIEW,
+            'review_reason' => NeedsReviewReason::CampaignKeyMissing,
+            'review_message' => NeedsReviewReason::CampaignKeyMissing->message(),
+            'needs_review_at' => now(),
+        ]);
+        $this->delivery(['shopify_line_item_id' => 602, 'customer_name' => 'Pending Buyer']);
+
+        $response = $this->actingAs(User::factory()->create())
+            ->get(route('admin.campaign_deliveries.index', ['status' => CampaignDelivery::STATUS_NEEDS_REVIEW]));
+
+        $response->assertOk()
+            ->assertSee('Held Buyer')
+            ->assertSee('Needs Review')
+            ->assertSee('Manual review needed')
+            ->assertSee('this purchase carries no campaign key')
+            ->assertDontSee('Pending Buyer');
+    }
+
+    public function test_show_explains_the_hold_with_a_next_step_and_offers_no_send(): void
+    {
+        $delivery = $this->delivery([
+            'status' => CampaignDelivery::STATUS_NEEDS_REVIEW,
+            'review_reason' => NeedsReviewReason::ResponseMissing,
+            'review_message' => NeedsReviewReason::ResponseMissing->message(),
+            'needs_review_at' => now()->subDays(2),
+        ]);
+
+        $this->actingAs(User::factory()->create())
+            ->get(route('admin.campaign_deliveries.show', $delivery))
+            ->assertOk()
+            ->assertSee('Manual review needed')
+            ->assertSee('Response body not found')
+            ->assertSee('Next step')
+            ->assertSee('Held for 2 days')
+            ->assertDontSee('Send Now');
+    }
+
+    public function test_send_is_refused_for_a_needs_review_delivery(): void
+    {
+        Queue::fake();
+        $delivery = $this->delivery(['status' => CampaignDelivery::STATUS_NEEDS_REVIEW]);
+
+        $this->actingAs(User::factory()->create())
+            ->post(route('admin.campaign_deliveries.send', $delivery))
+            ->assertSessionHas('error');
+
+        Queue::assertNotPushed(SendCampaignEmailJob::class);
+        $this->assertSame(CampaignDelivery::STATUS_NEEDS_REVIEW, $delivery->fresh()->status);
     }
 
     public function test_index_filters_by_campaign(): void

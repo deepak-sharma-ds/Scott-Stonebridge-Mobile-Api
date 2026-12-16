@@ -5,6 +5,7 @@ namespace App\Jobs\Campaign;
 use App\Mail\CampaignEmailMail;
 use App\Models\CampaignDelivery;
 use App\Services\CampaignEmail\CampaignDeliveryLifecycle;
+use App\Services\CampaignEmail\CampaignOrderStatusService;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Log;
@@ -38,7 +39,7 @@ class SendCampaignEmailJob implements ShouldQueue
         return [30, 120, 300];
     }
 
-    public function handle(CampaignDeliveryLifecycle $lifecycle): void
+    public function handle(CampaignDeliveryLifecycle $lifecycle, ?CampaignOrderStatusService $orders = null): void
     {
         if ($this->claimToken === null) {
             Log::channel('shopify_webhooks')->info('Legacy campaign send job ignored; the dispatcher owns sending', [
@@ -73,6 +74,23 @@ class SendCampaignEmailJob implements ShouldQueue
                 }
 
                 return;
+            }
+
+            // Live order check, only before the first send: an admin resend of
+            // an already-sent delivery is a deliberate decision. A Shopify
+            // failure throws, so the job retries rather than skipping the check.
+            if ($delivery->dispatched_at === null && empty($delivery->send_history)) {
+                $reason = ($orders ?? app(CampaignOrderStatusService::class))->blockReason($delivery);
+
+                if ($reason !== null) {
+                    $lifecycle->cancelUnderClaim($delivery->id, $this->claimToken, $reason);
+                    Log::channel('shopify_webhooks')->info('Campaign email not sent: order check blocked it', [
+                        'delivery_id' => $delivery->id,
+                        'reason' => $reason,
+                    ]);
+
+                    return;
+                }
             }
 
             // The live response text is read at send time (edits reach every

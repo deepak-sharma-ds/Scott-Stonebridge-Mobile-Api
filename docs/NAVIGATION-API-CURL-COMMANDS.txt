@@ -1,0 +1,109 @@
+# Navigation API - cURL Commands
+# Copy and paste these commands to test the Navigation API
+# Now includes automatic URL mapping to API endpoints!
+
+# ============================================
+# 1. Get Main Menu
+# ============================================
+curl --location 'http://scott-stonebridge-mobile-api.test/api/v1/navigation/main-menu' \
+--header 'Accept: application/json' \
+--header 'X-Currency: GBP'
+
+# ============================================
+# 2. Get Footer Menu
+# ============================================
+curl --location 'http://scott-stonebridge-mobile-api.test/api/v1/navigation/footer' \
+--header 'Accept: application/json' \
+--header 'X-Currency: GBP'
+
+# ============================================
+# 3. Get Mobile Menu
+# ============================================
+curl --location 'http://scott-stonebridge-mobile-api.test/api/v1/navigation/mobile-menu' \
+--header 'Accept: application/json' \
+--header 'X-Currency: USD'
+
+# ============================================
+# 4. Get Custom Menu (replace 'custom-menu' with your menu handle)
+# ============================================
+curl --location 'http://scott-stonebridge-mobile-api.test/api/v1/navigation/custom-menu' \
+--header 'Accept: application/json' \
+--header 'X-Currency: EUR'
+
+# ============================================
+# Expected Response Format (with API endpoints):
+# ============================================
+# {
+#   "success": true,
+#   "message": "Menu fetched successfully",
+#   "data": {
+#     "menu": {
+#       "handle": "main-menu",
+#       "title": "Main Menu",
+#       "items": [
+#         {
+#           "id": "gid://shopify/MenuItem/123",
+#           "title": "Home",
+#           "url": "/",
+#           "api_endpoint": "/api/v1/home",
+#           "params": {},
+#           "type": "FRONTPAGE",
+#           "items": []
+#         },
+#         {
+#           "id": "gid://shopify/MenuItem/124",
+#           "title": "Readings",
+#           "url": "/collections/readings",
+#           "api_endpoint": "/api/v1/collections/readings/products",
+#           "params": {
+#             "handle": "readings"
+#           },
+#           "type": "COLLECTION",
+#           "items": [
+#             {
+#               "id": "gid://shopify/MenuItem/125",
+#               "title": "Email Readings",
+#               "url": "/collections/email-readings",
+#               "api_endpoint": "/api/v1/collections/email-readings/products",
+#               "params": {
+#                 "handle": "email-readings"
+#               },
+#               "type": "COLLECTION",
+#               "items": []
+#             }
+#           ]
+#         },
+#         {
+#           "id": "gid://shopify/MenuItem/126",
+#           "title": "About",
+#           "url": "/pages/about",
+#           "api_endpoint": "/api/v1/pages/about",
+#           "params": {
+#             "handle": "about"
+#           },
+#           "type": "PAGE",
+#           "items": []
+#         }
+#       ]
+#     }
+#   },
+#   "meta": {
+#     "correlation_id": "uuid",
+#     "timestamp": "2024-01-01T00:00:00Z",
+#     "version": "v1"
+#   }
+# }
+
+# ============================================
+# URL Mapping Examples:
+# ============================================
+# Shopify URL                    → API Endpoint
+# /                              → /api/v1/home
+# /collections/readings          → /api/v1/collections/readings/products
+# /products/tarot-reading        → /api/v1/products/tarot-reading
+# /pages/about                   → /api/v1/pages/about
+# /blogs/news                    → /api/v1/blogs/news/articles
+# /blogs/news/article-1          → /api/v1/blogs/news/articles/article-1
+# /policies/privacy-policy       → /api/v1/policies/privacy-policy
+# /contact                       → /api/v1/contact
+# /search                        → /api/v1/products/search

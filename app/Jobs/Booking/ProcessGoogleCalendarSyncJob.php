@@ -28,6 +28,11 @@ class ProcessGoogleCalendarSyncJob implements ShouldQueue
 
     public int $tries = 3;
 
+    /**
+     * @var array<int, int>
+     */
+    public array $backoff = [60, 180];
+
     public int $timeout = 120;
 
     public function __construct(
@@ -103,16 +108,21 @@ class ProcessGoogleCalendarSyncJob implements ShouldQueue
         }
 
         try {
-            $events = $calendarService->events->listEvents($calId, $optParams);
+            [$items, $nextSyncToken] = $this->listAllEvents($calendarService, $calId, $optParams);
         } catch (Exception $e) {
             if ($e->getCode() === 410) {
                 $log->warning("Sync token expired for calendar {$calId}, falling back to full delta sync");
                 Configuration::updateOrCreate(['name' => $configKey], ['value' => null]);
                 unset($optParams['syncToken']);
                 $optParams['timeMin'] = Carbon::today($tz)->subDays(1)->toRfc3339String();
-                $events = $calendarService->events->listEvents($calId, $optParams);
+                [$items, $nextSyncToken] = $this->listAllEvents($calendarService, $calId, $optParams);
             } else {
                 $log->error("Failed listing calendar events for {$calId}: ".$e->getMessage());
+
+                // Rethrow quota errors so the queue retries with backoff instead of dropping this push.
+                if (BookingService::isRateLimitError($e)) {
+                    throw $e;
+                }
 
                 return;
             }
@@ -122,7 +132,6 @@ class ProcessGoogleCalendarSyncJob implements ShouldQueue
             return;
         }
 
-        $items = $events->getItems() ?: [];
         $log->info('Received '.count($items)." event(s) from calendar {$calId}");
 
         foreach ($items as $event) {
@@ -133,10 +142,28 @@ class ProcessGoogleCalendarSyncJob implements ShouldQueue
             }
         }
 
-        $nextSyncToken = $events->getNextSyncToken();
         if ($nextSyncToken) {
             Configuration::updateOrCreate(['name' => $configKey], ['value' => $nextSyncToken]);
         }
+    }
+
+    /**
+     * List every page of events; Google only returns nextSyncToken on the last page.
+     *
+     * @param  array<string, mixed>  $optParams
+     * @return array{0: array<int, Google_Service_Calendar_Event>, 1: ?string}
+     */
+    protected function listAllEvents(Google_Service_Calendar $calendarService, string $calId, array $optParams): array
+    {
+        $items = [];
+
+        do {
+            $page = $calendarService->events->listEvents($calId, $optParams);
+            array_push($items, ...($page->getItems() ?: []));
+            $optParams['pageToken'] = $page->getNextPageToken();
+        } while (! empty($optParams['pageToken']));
+
+        return [$items, $page->getNextSyncToken()];
     }
 
     /**
@@ -165,6 +192,19 @@ class ProcessGoogleCalendarSyncJob implements ShouldQueue
                 // Restore green placeholder on sub-calendar
                 if ($slotsCalendarId && $meeting->timeSlot && $meeting->availabilityDate) {
                     $bookingService->projectSlotPlaceholder($meeting->timeSlot, $meeting->availabilityDate, $slotsCalendarId);
+                }
+
+                // Release the extra slots of a multi-slot meeting too
+                $blocks = ScheduledMeeting::where('event_id', 'like', $eventId.'_block_%')
+                    ->where('status', 'blocked_by_calendar')
+                    ->get();
+
+                foreach ($blocks as $block) {
+                    $block->update(['status' => 'cancelled']);
+
+                    if ($slotsCalendarId && $block->timeSlot && $block->availabilityDate) {
+                        $bookingService->projectSlotPlaceholder($block->timeSlot, $block->availabilityDate, $slotsCalendarId);
+                    }
                 }
             }
 
@@ -419,6 +459,8 @@ class ProcessGoogleCalendarSyncJob implements ShouldQueue
         $tz = config('app.timezone', 'Europe/London');
 
         if ($event->getStatus() === 'cancelled') {
+            $this->restoreDeletedPlaceholder($event->getId(), $bookingService, $calendarService, $slotsCalendarId);
+
             return;
         }
 
@@ -502,12 +544,13 @@ class ProcessGoogleCalendarSyncJob implements ShouldQueue
 
         $log->info("Created ScheduledMeeting #{$meeting->id} from sub-calendar conversion");
 
-        // Promote meeting to Primary Calendar with Google Meet link (suppress duplicate email update)
+        // Promote meeting to Primary Calendar with Google Meet link. Notify the guest so their
+        // invitation shows the 🔴 booked title and Meet link, not Google's original 🟢 placeholder invite.
         $synced = $bookingService->syncConfirmedMeetingToGoogle(
             $meeting,
             $eventStart,
             $eventEnd,
-            ['sendUpdates' => 'none'],
+            ['sendUpdates' => 'all'],
             $event->getSummary()
         );
         if ($synced) {
@@ -520,12 +563,60 @@ class ProcessGoogleCalendarSyncJob implements ShouldQueue
         // Delete the placeholder event from the sub-calendar
         if ($slotsCalendarId) {
             try {
-                $calendarService->events->delete($slotsCalendarId, $event->getId(), ['sendUpdates' => 'none']);
+                // 'all' withdraws the guest's stale 🟢 invitation so only the 🔴 primary event remains
+                $calendarService->events->delete($slotsCalendarId, $event->getId(), ['sendUpdates' => 'all']);
                 $log->info("Deleted sub-calendar placeholder {$event->getId()}");
             } catch (\Throwable $e) {
                 $log->warning("Failed deleting sub-calendar placeholder {$event->getId()}: ".$e->getMessage());
             }
         }
+    }
+
+    /**
+     * Scott deleted a 🟢 placeholder: put it back if its slot is still open.
+     * Deleted events arrive without extendedProperties, so the event is fetched by id to read slot_id.
+     * Placeholders removed by Laravel itself (booked, converted, slot deleted) are skipped because
+     * their slot is occupied or no longer exists.
+     */
+    protected function restoreDeletedPlaceholder(
+        string $eventId,
+        BookingService $bookingService,
+        Google_Service_Calendar $calendarService,
+        ?string $slotsCalendarId
+    ): void {
+        $log = Log::channel('appointment_slots');
+
+        if (! $slotsCalendarId) {
+            return;
+        }
+
+        try {
+            $deleted = $calendarService->events->get($slotsCalendarId, $eventId);
+        } catch (\Throwable $e) {
+            $log->warning("Could not read deleted sub-calendar event {$eventId}: ".$e->getMessage());
+
+            return;
+        }
+
+        $private = $deleted->getExtendedProperties()?->getPrivate() ?: [];
+        $slot = ($private['is_placeholder'] ?? null) === 'true' && ! empty($private['slot_id'])
+            ? TimeSlot::with('availabilityDate')->find((int) $private['slot_id'])
+            : null;
+
+        if (! $slot || ! $slot->availabilityDate) {
+            return;
+        }
+
+        $isOccupied = ScheduledMeeting::where('time_slot_id', $slot->id)
+            ->whereIn('status', ['confirmed', 'blocked_by_calendar'])
+            ->exists();
+
+        if ($isOccupied) {
+            return;
+        }
+
+        $log->info("Restoring placeholder for slot {$slot->id} deleted from the sub-calendar");
+        $bookingService->projectSlotPlaceholder($slot, $slot->availabilityDate, $slotsCalendarId, true);
     }
 
     /**

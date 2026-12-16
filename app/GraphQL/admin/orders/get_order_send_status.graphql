@@ -1,0 +1,15 @@
+query getOrderSendStatus($id: ID!) {
+  order(id: $id) {
+    id
+    cancelledAt
+    displayFinancialStatus
+    lineItems(first: 250) {
+      edges {
+        node {
+          id
+          currentQuantity
+        }
+      }
+    }
+  }
+}
