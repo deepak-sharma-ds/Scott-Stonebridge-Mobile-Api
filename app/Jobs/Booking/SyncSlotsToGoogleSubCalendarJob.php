@@ -6,8 +6,6 @@ use App\Models\AvailabilityDate;
 use App\Models\TimeSlot;
 use App\Services\BookingService;
 use Carbon\Carbon;
-use Google\Service\Exception as GoogleServiceException;
-use Google_Service_Exception;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -23,6 +21,11 @@ class SyncSlotsToGoogleSubCalendarJob implements ShouldQueue
      * The number of times the job may be attempted.
      */
     public int $tries = 5;
+
+    /**
+     * Pause between Google API calls so bulk projection stays under the per-user quota.
+     */
+    private const CALL_DELAY_MICROSECONDS = 100000;
 
     /**
      * The number of seconds to wait before retrying the job.
@@ -81,7 +84,8 @@ class SyncSlotsToGoogleSubCalendarJob implements ShouldQueue
 
                     foreach ($slots as $slot) {
                         if ($slot->availabilityDate) {
-                            $bookingService->projectSlotPlaceholder($slot, $slot->availabilityDate, $slotsCalendarId);
+                            $bookingService->projectSlotPlaceholder($slot, $slot->availabilityDate, $slotsCalendarId, true);
+                            usleep(self::CALL_DELAY_MICROSECONDS);
                         }
                     }
                 }
@@ -111,7 +115,8 @@ class SyncSlotsToGoogleSubCalendarJob implements ShouldQueue
 
                     foreach (array_chunk($allSlots, 50) as $chunk) {
                         foreach ($chunk as $item) {
-                            $bookingService->projectSlotPlaceholder($item['slot'], $item['date'], $slotsCalendarId);
+                            $bookingService->projectSlotPlaceholder($item['slot'], $item['date'], $slotsCalendarId, true);
+                            usleep(self::CALL_DELAY_MICROSECONDS);
                         }
                     }
                 }
@@ -137,16 +142,6 @@ class SyncSlotsToGoogleSubCalendarJob implements ShouldQueue
      */
     protected function isRateLimited(\Throwable $e): bool
     {
-        if ($e->getCode() === 429) {
-            return true;
-        }
-
-        if ($e instanceof Google_Service_Exception || $e instanceof GoogleServiceException) {
-            if ($e->getCode() === 403 && str_contains(strtolower($e->getMessage()), 'ratelimitexceeded')) {
-                return true;
-            }
-        }
-
-        return false;
+        return BookingService::isRateLimitError($e);
     }
 }
