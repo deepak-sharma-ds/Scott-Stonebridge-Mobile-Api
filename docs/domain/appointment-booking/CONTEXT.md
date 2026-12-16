@@ -22,8 +22,13 @@ Scott can book appointments directly from Google Calendar via either of two path
 1. Placeholder Conversion: Adding a guest attendee to an existing `🟢 Available` placeholder on the sub-calendar. Laravel promotes it to a confirmed meeting on the Primary Calendar and deletes the placeholder.
 2. Direct Primary Booking: Creating an event directly on the Primary Calendar matching an open Time Slot. Laravel claims the slot, records the Scheduled Meeting, and deletes the corresponding placeholder from the sub-calendar.
 
+For Placeholder Conversion, Laravel creates the primary event and deletes the placeholder with `sendUpdates: 'all'`. Google itself emails the guest a 🟢 invitation the moment Scott saves the placeholder; the guest then also receives the 🔴 invitation with the Meet link, and the original 🟢 invitation is withdrawn so no stale green copy remains.
+
 ### Asynchronous Availability Projection
 Bulk generation, modification, or deletion of Time Slots in the Laravel Admin responds immediately (< 100ms). A background queued job (`SyncSlotsToGoogleSubCalendarJob`) projects the availability into the Available Slots Sub-Calendar in chunked batches, avoiding HTTP gateway timeouts and honoring Google API rate limits.
+- A multi-day range is split into one small job per date (single-date jobs run inline and never split again), so no job outlives the worker timeout and a failed day retries on its own.
+- Projection pauses briefly between Google calls, and a Google rate-limit error (HTTP 429, or 403 `rateLimitExceeded`) is rethrown by `projectSlotPlaceholder(..., throwOnRateLimit: true)` so the job releases itself back to the queue for 30s instead of silently dropping slots.
+- Only today onward is projected; past dates are never shown on the sub-calendar.
 
 ### Deferred Notification Hooks
 Domain events (`AppointmentBooked`, `AppointmentRescheduled`, `AppointmentCancelled`) are emitted upon state changes. Klaviyo SMS listener integration is deferred to Phase 2, keeping the core 2-way synchronization build lean and isolated.
@@ -69,6 +74,13 @@ When a booking is cancelled (via Admin, Shopify `orders/cancelled` webhook, or G
 2. The associated `TimeSlot` is freed and immediately made available again on the storefront.
 3. The event is removed from Google Calendar via `events.delete` with `sendUpdates: 'all'`, ensuring attendees receive official cancellation notices.
 4. The unbooked `Slot Placeholder Event` is restored on the Available Slots Sub-Calendar.
+5. For a Multi-Slot Block, the linked `blocked_by_calendar` records (event ids `<eventId>_block_<slotId>`) are cancelled too and each slot's placeholder is restored.
+
+### Deleted Placeholder Restoration
+If Scott deletes an open `🟢 Available` placeholder from the Available Slots Sub-Calendar, Laravel puts it back (the slot stays open in the database and on the storefront):
+1. Google reports the deletion without the event's `extendedProperties`, so the deleted event is fetched by id to read its `slot_id`.
+2. The placeholder is re-projected only if the slot exists and has no `confirmed` or `blocked_by_calendar` meeting. Placeholders removed by Laravel itself (slot booked, converted, or deleted in Admin) are therefore never restored.
+3. Deleting a *booked* meeting is a different path: see Soft Cancellation & Calendar Purge.
 
 ### Strict Revert on Collision
 If an event is rescheduled via Google Calendar to a Time Slot already occupied by another customer booking:
@@ -80,6 +92,8 @@ If an event is rescheduled via Google Calendar to a Time Slot already occupied b
 1. Watch subscriptions are automatically renewed via a daily scheduled command (`calendar:renew-watch`) before their 7-day TTL expires.
 2. Subscription state (`channel_id`, `resource_id`, `expiration`, `sync_token`) is persisted in the existing `configurations` table without new database migrations.
 3. A lightweight periodic delta-sync command (`calendar:sync-delta`) runs every 30 minutes via the `syncToken` incremental sync protocol as a safety net against transient Google webhook delivery outages.
+4. `events.list` is paginated (250 events per page). `ProcessGoogleCalendarSyncJob::listAllEvents()` follows every `nextPageToken`, because Google only returns `nextSyncToken` on the last page; reading only the first page leaves the token unsaved and hides every event beyond the first 250 (the sub-calendar holds thousands of placeholders).
+5. A Google rate-limit error while listing events is rethrown so the queue retries with backoff (`60s`, `180s`) instead of discarding that push.
 
 ### Concurrency & First-Committed Slot Locking
 1. Time Slot bookings acquire pessimistic database row locks (`lockForUpdate()`) inside atomic database transactions.

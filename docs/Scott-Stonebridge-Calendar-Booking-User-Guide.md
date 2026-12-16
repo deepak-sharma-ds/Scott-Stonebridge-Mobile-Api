@@ -234,7 +234,11 @@ If you drag it onto a time that is **already booked**, the system protects the e
 
 ### Deleting a meeting in Google Calendar
 
-Delete it as normal. The website marks the booking cancelled, and the green Available entry comes back.
+Delete it as normal. The website marks the booking cancelled, and the green Available entry comes back. For a longer meeting (more than one slot), every slot it covered turns green again.
+
+### Deleting a green Available entry
+
+If you delete an open green **Available** entry by mistake, the system puts it back within a short time, because the slot is still open on the website. To remove a slot properly, delete it in the **Availability Calendar** on the website. A green entry for a slot that is already booked is not restored.
 
 The rest of this section walks through each option one step at a time, with screenshots and a short video for each.
 
@@ -248,7 +252,7 @@ The rest of this section walks through each option one step at a time, with scre
 | 2 | **Put the customer's name and phone in the event description** (`Name:` and `Phone:`), and add their email as a **Guest**. | This is how the website learns who the customer is. |
 | 3 | **The website follows three things only:** a new booking, a **change of time**, and a **deletion**. | Changing the name, phone or guest on an existing meeting in Google does **not** update the website. If a name is wrong, delete the meeting and book it again. |
 | 4 | **Give it a few seconds.** | Changes reach the website in the background, normally within seconds. Refresh the Scheduled Meetings page to see them. |
-| 5 | **Google's "Send emails?" pop-up is your choice.** | **Send** emails the customer a Google invitation, update or cancellation. **Don't send** keeps it quiet. The website books, moves or cancels either way. |
+| 5 | **Google's "Send emails?" pop-up is your choice.** | **Send** emails the customer a Google invitation, update or cancellation. **Don't send** keeps it quiet. The website books, moves or cancels either way. When you book from a green slot, the customer first gets Google's own invitation (still showing the green ball); the website then sends the red booked invitation with the Meet link and withdraws the green one. |
 
 ---
 

@@ -19,6 +19,12 @@
 - Eliminates ghost meetings on cancellation by syncing deletions to Google Calendar with `sendUpdates: 'all'`.
 - Preserves all existing database schemas, table structures, and frontend API contracts.
 
+**Addendum (Dec 2026 — production fixes)**:
+- Delta sync now paginates `events.list` and saves `nextSyncToken` from the last page; before this, only the first 250 events were ever seen and Google bookings after that point never synced.
+- Rate-limit errors (429 / 403 `rateLimitExceeded`) are rethrown by projection and delta sync so the queue retries instead of silently dropping work; projection pauses briefly between calls and splits multi-day ranges into one job per date.
+- Deleting an open 🟢 placeholder in Google restores it (slot stays open); deleting a booked meeting cancels it and also releases its multi-slot blocks.
+- Placeholder conversion notifies the guest (`sendUpdates: 'all'`) so they receive the 🔴 invitation and the stale 🟢 invitation is withdrawn.
+
 **Considered and rejected**:
 - *Direct Free-form Booking on Primary Calendar*: Rejected because Scott would have no visual indicator of open vs. closed slots in the Google Calendar app.
 - *Database schema migrations (e.g. `is_blocked` flag)*: Rejected per explicit architectural rule to avoid altering existing tables for this feature.
