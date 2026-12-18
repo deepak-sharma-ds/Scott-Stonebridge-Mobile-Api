@@ -6,6 +6,7 @@ use App\Contracts\Services\ShopServiceInterface;
 use App\Contracts\Shopify\StorefrontApiClientInterface;
 use App\DTOs\Cart\CartLineItemDTO;
 use App\Models\Funnels\Funnel;
+use App\Models\Funnels\FunnelFeedEntry;
 use App\Models\Funnels\FunnelStat;
 use App\Services\Funnels\FeedPublisher;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -334,6 +335,198 @@ class MobileBundleOffersTest extends TestCase
 
         $response->assertOk()->assertJsonPath('data.funnels', [])->assertJsonPath('data.buyer.currency', 'INR')->assertJsonPath('data.buyer.rate', null);
         $this->assertSame(0, $this->storefront->priceCalls);
+    }
+
+    /**
+     * A storefront that answers the quote cart with `$cart` (or fails / refuses) and records what it was asked.
+     *
+     * @param  array<string, mixed>|null  $cart  null makes Shopify fail
+     */
+    protected function quotingStorefront(?array $cart, array $userErrors = []): object
+    {
+        $client = new class($cart, $userErrors) extends MockShopifyClient
+        {
+            /** @var array<int, array<string, mixed>> */
+            public array $asked = [];
+
+            public function __construct(protected ?array $cart, protected array $userErrors) {}
+
+            public function query(string $queryPath, array $variables = []): array
+            {
+                if ($queryPath !== 'storefront/cart/preview_cart') {
+                    return parent::query($queryPath, $variables);
+                }
+                $this->asked[] = $variables;
+                if ($this->cart === null) {
+                    throw new \RuntimeException('Shopify down');
+                }
+
+                return ['data' => ['cartCreate' => ['cart' => $this->userErrors ? null : $this->cart, 'userErrors' => $this->userErrors]]];
+            }
+        };
+        $this->app->instance(StorefrontApiClientInterface::class, $client);
+        $this->storefront = $client;
+
+        return $client;
+    }
+
+    /**
+     * What Shopify answers for one line of variant 91: a 4,000 INR unit, 241.21 off.
+     *
+     * @return array<string, mixed>
+     */
+    protected function quoteCart(string $discount = '241.21'): array
+    {
+        $allocations = (float) $discount > 0 ? [['discountedAmount' => ['amount' => $discount, 'currencyCode' => 'INR'], 'title' => 'Bundle offer']] : [];
+        $total = number_format(4000 - (float) $discount, 2, '.', '');
+
+        return [
+            'id' => 'gid://shopify/Cart/q1',
+            'lines' => ['edges' => [['node' => [
+                'quantity' => 1,
+                'merchandise' => ['id' => 'gid://shopify/ProductVariant/91'],
+                'cost' => [
+                    'totalAmount' => ['amount' => $total, 'currencyCode' => 'INR'],
+                    'subtotalAmount' => ['amount' => '4000.0', 'currencyCode' => 'INR'],
+                    'amountPerQuantity' => ['amount' => '4000.0', 'currencyCode' => 'INR'],
+                ],
+                'discountAllocations' => $allocations,
+            ]]]],
+            'cost' => ['subtotalAmount' => ['amount' => '4000.0', 'currencyCode' => 'INR'], 'totalAmount' => ['amount' => $total, 'currencyCode' => 'INR']],
+        ];
+    }
+
+    /**
+     * @param  array<int, array{variant_id: int|string, quantity: int}>  $lines
+     */
+    protected function quote(int $funnelId, array $lines, string $currency = 'INR'): TestResponse
+    {
+        $this->mock(ShopServiceInterface::class, fn ($mock) => $mock->shouldReceive('isCurrencySupported')->andReturn(true));
+        Cache::put('currency_to_country_map', ['GBP' => 'GB', 'INR' => 'IN'], 3600);
+
+        return $this->postJson('/api/v1/bundle-offers/quote', ['funnel_id' => $funnelId, 'lines' => $lines], ['X-Currency' => $currency]);
+    }
+
+    public function test_the_quote_is_what_shopify_prices_the_bundle_at_in_the_shoppers_market(): void
+    {
+        $funnel = $this->published(['all' => true]);
+        $client = $this->quotingStorefront($this->quoteCart());
+
+        $response = $this->quote($funnel->id, [['variant_id' => '91', 'quantity' => 1]]);
+
+        $response->assertOk()
+            ->assertJsonPath('data.currency', 'INR')
+            ->assertJsonPath('data.subtotal', '4000.0')
+            ->assertJsonPath('data.discount', '241.21')
+            ->assertJsonPath('data.total', '3758.79')
+            ->assertJsonPath('data.discount_applied', true)
+            ->assertJsonPath('data.lines.0.variant_id', 91)
+            ->assertJsonPath('data.lines.0.total', '3758.79')
+            ->assertJsonPath('data.lines.0.discount_allocations.0.title', 'Bundle offer');
+
+        $input = $client->asked[0];
+        $this->assertSame('IN', $input['country']);
+        $line = $input['input']['lines'][0];
+        $this->assertSame('gid://shopify/ProductVariant/91', $line['merchandiseId']);
+        $this->assertSame([['key' => '_zb_funnel', 'value' => (string) $funnel->id], ['key' => '_zb_placement', 'value' => 'mobile']], $line['attributes']);
+    }
+
+    public function test_a_bundle_shopify_does_not_discount_says_so(): void
+    {
+        $funnel = $this->published(['all' => true]);
+        $this->quotingStorefront($this->quoteCart('0'));
+
+        $this->quote($funnel->id, [['variant_id' => 'gid://shopify/ProductVariant/91', 'quantity' => 1]])
+            ->assertOk()->assertJsonPath('data.discount_applied', false)->assertJsonPath('data.total', '4000.00');
+    }
+
+    public function test_the_same_variant_twice_is_one_line_with_the_summed_quantity(): void
+    {
+        $funnel = $this->published(['all' => true]);
+        $client = $this->quotingStorefront($this->quoteCart());
+
+        $this->quote($funnel->id, [['variant_id' => '91', 'quantity' => 1], ['variant_id' => '91', 'quantity' => 2]])->assertOk();
+
+        $this->assertCount(1, $client->asked[0]['input']['lines']);
+        $this->assertSame(3, $client->asked[0]['input']['lines'][0]['quantity']);
+    }
+
+    public function test_only_a_live_funnel_can_be_quoted(): void
+    {
+        $client = $this->quotingStorefront($this->quoteCart());
+        $paused = $this->published(['all' => true]);
+        $this->feed->unpublish($paused);
+        $ended = $this->published(['all' => true]);
+        FunnelFeedEntry::query()->where('funnel_id', $ended->id)->update(['live_until' => now()->subMinute()]);
+        $notStarted = $this->published(['all' => true]);
+        FunnelFeedEntry::query()->where('funnel_id', $notStarted->id)->update(['live_from' => now()->addHour()]);
+
+        foreach ([$paused->id, $ended->id, $notStarted->id, 999999] as $id) {
+            $this->quote($id, [['variant_id' => '91', 'quantity' => 1]])->assertNotFound();
+        }
+        $this->assertSame([], $client->asked);
+    }
+
+    public function test_a_variant_the_funnel_does_not_offer_is_refused_without_asking_shopify(): void
+    {
+        $funnel = $this->published(['all' => true]);
+        $client = $this->quotingStorefront($this->quoteCart());
+
+        $this->quote($funnel->id, [['variant_id' => '91', 'quantity' => 1], ['variant_id' => '12345', 'quantity' => 1]])
+            ->assertStatus(422)->assertJsonPath('data.errors.lines.0', 'These variants are not part of this bundle offer: 12345');
+        $this->assertSame([], $client->asked);
+    }
+
+    public function test_shopify_refusing_the_cart_is_a_422_and_a_shopify_failure_a_503(): void
+    {
+        $funnel = $this->published(['all' => true]);
+        $this->quotingStorefront($this->quoteCart(), [['message' => 'The product is not available.']]);
+        $this->quote($funnel->id, [['variant_id' => '91', 'quantity' => 1]])
+            ->assertStatus(422)->assertJsonPath('data.errors.lines.0', 'The product is not available.');
+
+        Cache::flush();
+        $this->quotingStorefront(null);
+        $this->quote($funnel->id, [['variant_id' => '91', 'quantity' => 1]])->assertStatus(503)->assertJsonPath('success', false);
+    }
+
+    public function test_the_same_quote_is_reused_until_the_funnel_changes(): void
+    {
+        $funnel = $this->published(['all' => true]);
+        $client = $this->quotingStorefront($this->quoteCart());
+        $lines = [['variant_id' => '91', 'quantity' => 1]];
+
+        $this->quote($funnel->id, $lines)->assertOk();
+        $this->quote($funnel->id, $lines)->assertOk();
+        $this->assertCount(1, $client->asked);
+
+        usleep(3000);
+        $this->feed->touch();
+        $this->quote($funnel->id, $lines)->assertOk();
+        $this->assertCount(2, $client->asked);
+
+        // Another market is another quote.
+        Cache::put('currency_to_country_map', ['GBP' => 'GB', 'INR' => 'IN', 'USD' => 'US'], 3600);
+        $this->quote($funnel->id, $lines, 'USD')->assertOk();
+        $this->assertCount(3, $client->asked);
+        $this->assertSame('US', $client->asked[2]['country']);
+    }
+
+    public function test_an_invalid_quote_request_is_a_422(): void
+    {
+        $funnel = $this->published(['all' => true]);
+        $this->quotingStorefront($this->quoteCart());
+
+        foreach ([
+            [],
+            ['funnel_id' => $funnel->id],
+            ['funnel_id' => $funnel->id, 'lines' => []],
+            ['funnel_id' => 0, 'lines' => [['variant_id' => '91', 'quantity' => 1]]],
+            ['funnel_id' => $funnel->id, 'lines' => [['variant_id' => 'abc', 'quantity' => 1]]],
+            ['funnel_id' => $funnel->id, 'lines' => [['variant_id' => '91', 'quantity' => 0]]],
+            ['funnel_id' => $funnel->id, 'lines' => [['variant_id' => '91']]],
+        ] as $body) {
+            $this->postJson('/api/v1/bundle-offers/quote', $body)->assertStatus(422);
+        }
     }
 
     public function test_invalid_requests_are_rejected(): void

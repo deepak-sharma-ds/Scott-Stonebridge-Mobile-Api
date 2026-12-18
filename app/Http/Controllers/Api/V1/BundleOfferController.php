@@ -7,10 +7,15 @@ use App\Exceptions\ShopifyNotFoundException;
 use App\Http\Controllers\Base\BaseApiController;
 use App\Http\Requests\BundleOffers\BundleOfferEventsRequest;
 use App\Http\Requests\BundleOffers\BundleOffersRequest;
+use App\Http\Requests\BundleOffers\BundleQuoteRequest;
+use App\Models\Funnels\FunnelFeedEntry;
+use App\Services\Bundles\ShopifyBundleCredentials;
+use App\Services\Funnels\BundleQuoteService;
 use App\Services\Funnels\BuyerCurrencyResolver;
 use App\Services\Funnels\FeedResponder;
 use App\Services\Funnels\FunnelTrackingService;
 use App\Services\Funnels\OfferContextResolver;
+use App\Services\Funnels\QuoteRefusedException;
 use Illuminate\Http\JsonResponse;
 use Throwable;
 
@@ -21,9 +26,6 @@ use Throwable;
  */
 class BundleOfferController extends BaseApiController
 {
-    /** The line attribute that names the funnel a cart line was added for (read by the discount and the order webhook). */
-    protected const FUNNEL_ATTRIBUTE = '_zb_funnel';
-
     public function __construct(
         protected FeedResponder $responder,
         protected OfferContextResolver $contexts,
@@ -52,6 +54,48 @@ class BundleOfferController extends BaseApiController
         $feed = $context === null ? FeedResponder::empty() : $this->responder->build($context);
 
         return $this->success('Bundle offers fetched', $feed + ['buyer' => $this->buyer($request, $feed)]);
+    }
+
+    /**
+     * The exact price of the bundle the shopper has chosen, in their currency: Shopify prices it (see BundleQuoteService),
+     * so it is what the cart and checkout will charge. The funnel must be live; only its own variants can be quoted.
+     */
+    public function quote(BundleQuoteRequest $request, BundleQuoteService $quotes, ShopifyBundleCredentials $credentials): JsonResponse
+    {
+        $funnelId = (int) $request->input('funnel_id');
+        $entry = FunnelFeedEntry::query()
+            ->where('shop_domain', $credentials->shopDomain())
+            ->where('funnel_id', $funnelId)
+            ->where(fn ($q) => $q->whereNull('live_from')->orWhere('live_from', '<=', now()))
+            ->where(fn ($q) => $q->whereNull('live_until')->orWhere('live_until', '>=', now()))
+            ->first();
+
+        if ($entry === null) {
+            return $this->notFound('This bundle offer is not available.');
+        }
+
+        $lines = [];
+        foreach ((array) $request->input('lines') as $line) {
+            $variantId = OfferContextResolver::numericId((string) $line['variant_id']);
+            $lines[$variantId] = ['variant_id' => $variantId, 'quantity' => ($lines[$variantId]['quantity'] ?? 0) + (int) $line['quantity']];
+        }
+
+        $notOffered = array_diff(array_keys($lines), $quotes->offeredVariantIds($entry));
+        if ($notOffered !== []) {
+            return $this->validationError('Validation failed', ['lines' => ['These variants are not part of this bundle offer: '.implode(', ', $notOffered)]]);
+        }
+
+        try {
+            $quote = $quotes->quote($funnelId, array_values($lines), (string) ($request->attributes->get('currency') ?: config('shopify.currency', 'GBP')));
+        } catch (QuoteRefusedException $e) {
+            return $this->validationError('Validation failed', ['lines' => [$e->getMessage()]]);
+        } catch (Throwable $e) {
+            report($e);
+
+            return $this->error('The bundle price is not available right now.', [], [], 503);
+        }
+
+        return $this->success('Bundle price fetched', $quote);
     }
 
     /**
@@ -112,7 +156,7 @@ class BundleOfferController extends BaseApiController
                 $items[] = $product;
             }
             foreach ($line->attributes as $attribute) {
-                if (($attribute['key'] ?? null) === self::FUNNEL_ATTRIBUTE && (int) ($attribute['value'] ?? 0) > 0) {
+                if (($attribute['key'] ?? null) === BundleQuoteService::FUNNEL_ATTRIBUTE && (int) ($attribute['value'] ?? 0) > 0) {
                     $funnels[] = (int) $attribute['value'];
                 }
             }

@@ -139,10 +139,12 @@ Route::prefix('v1')->middleware([
      * Bundle Offer Routes (Public, guest and authenticated)
      *
      * POST /api/v1/bundle-offers - Funnels and live stock for a product page or the cart
+     * POST /api/v1/bundle-offers/quote - The exact price of a chosen bundle in the shopper's currency
      * POST /api/v1/bundle-offers/events - Funnel events (impression, accept, reject, checkout)
      */
     Route::prefix('bundle-offers')->middleware('throttle:bundle-offers')->group(function () {
         Route::post('/', [BundleOfferController::class, 'offers'])->name('api.v1.bundle-offers.index');
+        Route::post('/quote', [BundleOfferController::class, 'quote'])->name('api.v1.bundle-offers.quote');
         Route::post('/events', [BundleOfferController::class, 'events'])->name('api.v1.bundle-offers.events');
     });
 

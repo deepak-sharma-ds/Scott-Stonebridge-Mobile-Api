@@ -104,6 +104,8 @@ return [
         'context_cache_seconds' => 300,
         // How long the shop-to-buyer currency rate is kept, per currency pair.
         'rate_cache_seconds' => 3600,
+        // How long an exact bundle price (a Shopify quote cart) is reused for the same funnel, variants, quantities and market.
+        'quote_cache_seconds' => 60,
         'max_body_bytes' => 65536,
         'warn_matches' => 25,
         'warn_bytes' => 200000,

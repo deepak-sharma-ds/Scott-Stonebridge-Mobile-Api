@@ -1,0 +1,58 @@
+mutation previewBundleCart($input: CartInput!, $country: CountryCode)
+@inContext(country: $country) {
+  cartCreate(input: $input) {
+    cart {
+      id
+      lines(first: 250) {
+        edges {
+          node {
+            quantity
+            merchandise {
+              ... on ProductVariant {
+                id
+              }
+            }
+            cost {
+              totalAmount {
+                amount
+                currencyCode
+              }
+              subtotalAmount {
+                amount
+                currencyCode
+              }
+              amountPerQuantity {
+                amount
+                currencyCode
+              }
+            }
+            discountAllocations {
+              discountedAmount {
+                amount
+                currencyCode
+              }
+              ... on CartAutomaticDiscountAllocation {
+                title
+              }
+            }
+          }
+        }
+      }
+      cost {
+        subtotalAmount {
+          amount
+          currencyCode
+        }
+        totalAmount {
+          amount
+          currencyCode
+        }
+      }
+    }
+    userErrors {
+      field
+      message
+      code
+    }
+  }
+}
