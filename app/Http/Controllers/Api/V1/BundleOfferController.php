@@ -7,6 +7,7 @@ use App\Exceptions\ShopifyNotFoundException;
 use App\Http\Controllers\Base\BaseApiController;
 use App\Http\Requests\BundleOffers\BundleOfferEventsRequest;
 use App\Http\Requests\BundleOffers\BundleOffersRequest;
+use App\Services\Funnels\BuyerCurrencyResolver;
 use App\Services\Funnels\FeedResponder;
 use App\Services\Funnels\FunnelTrackingService;
 use App\Services\Funnels\OfferContextResolver;
@@ -27,6 +28,7 @@ class BundleOfferController extends BaseApiController
         protected FeedResponder $responder,
         protected OfferContextResolver $contexts,
         protected CartServiceInterface $cartService,
+        protected BuyerCurrencyResolver $currencies,
     ) {}
 
     /**
@@ -47,7 +49,9 @@ class BundleOfferController extends BaseApiController
             return $this->success('Bundle offers fetched', FeedResponder::empty());
         }
 
-        return $this->success('Bundle offers fetched', $context === null ? FeedResponder::empty() : $this->responder->build($context));
+        $feed = $context === null ? FeedResponder::empty() : $this->responder->build($context);
+
+        return $this->success('Bundle offers fetched', $feed + ['buyer' => $this->buyer($request, $feed)]);
     }
 
     /**
@@ -56,6 +60,28 @@ class BundleOfferController extends BaseApiController
     public function events(BundleOfferEventsRequest $request, FunnelTrackingService $tracking): JsonResponse
     {
         return $this->success('Events recorded', ['recorded' => $tracking->recordEvents($request->validated('events'))]);
+    }
+
+    /**
+     * The currency the buyer is shown and the rate from the shop currency to it (the feed's fixed discounts and cart
+     * value conditions are in the shop currency). The buyer's currency is the one the app sends in `X-Currency`, as on
+     * the cart calls. The rate is null when it could not be worked out; the cart's own amounts stay the authority.
+     *
+     * @param  array<string, mixed>  $feed
+     * @return array{currency: string, rate: float|null}
+     */
+    protected function buyer(BundleOffersRequest $request, array $feed): array
+    {
+        $requested = (string) ($request->attributes->get('currency') ?: config('shopify.currency', 'GBP'));
+        $shop = $feed['currency'] ?? null;
+
+        if ($shop === null || $feed['funnels'] === []) {
+            return ['currency' => $requested, 'rate' => null];
+        }
+
+        $variantIds = collect($feed['funnels'])->flatMap(fn ($funnel) => array_column((array) ($funnel['items'] ?? []), 'variant_id'))->all();
+
+        return $this->currencies->resolve((string) $shop, $requested, $variantIds);
     }
 
     /**

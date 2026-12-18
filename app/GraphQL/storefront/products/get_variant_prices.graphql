@@ -1,0 +1,11 @@
+query getVariantPrices($ids: [ID!]!, $country: CountryCode) @inContext(country: $country) {
+  nodes(ids: $ids) {
+    ... on ProductVariant {
+      id
+      price {
+        amount
+        currencyCode
+      }
+    }
+  }
+}

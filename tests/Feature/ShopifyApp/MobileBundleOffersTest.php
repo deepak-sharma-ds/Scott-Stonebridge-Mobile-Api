@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\ShopifyApp;
 
+use App\Contracts\Services\ShopServiceInterface;
 use App\Contracts\Shopify\StorefrontApiClientInterface;
 use App\DTOs\Cart\CartLineItemDTO;
 use App\Models\Funnels\Funnel;
@@ -209,6 +210,130 @@ class MobileBundleOffersTest extends TestCase
 
         // The second request would fail (no mock) if it asked Shopify again; it still finds the funnel.
         $this->assertCount(1, $this->ids($this->postJson('/api/v1/bundle-offers', ['type' => 'product', 'product_id' => '100'])));
+    }
+
+    /**
+     * A storefront that prices variants per country, and counts how often it was asked.
+     *
+     * @param  array<string, array<int, array{0: string, 1: string}>>  $prices  country => [variant id => [amount, currency]]
+     */
+    protected function pricingStorefront(array $prices, bool $fail = false): object
+    {
+        $client = new class($prices, $fail) extends MockShopifyClient
+        {
+            public int $priceCalls = 0;
+
+            public function __construct(protected array $prices, protected bool $fail) {}
+
+            public function query(string $queryPath, array $variables = []): array
+            {
+                if ($queryPath !== 'storefront/products/get_variant_prices') {
+                    return parent::query($queryPath, $variables);
+                }
+                $this->priceCalls++;
+                if ($this->fail) {
+                    throw new \RuntimeException('Shopify down');
+                }
+
+                return ['data' => ['nodes' => array_map(
+                    fn ($id) => isset($this->prices[$variables['country']][(int) basename($id)])
+                        ? ['id' => $id, 'price' => ['amount' => $this->prices[$variables['country']][(int) basename($id)][0], 'currencyCode' => $this->prices[$variables['country']][(int) basename($id)][1]]]
+                        : null,
+                    $variables['ids']
+                )]];
+            }
+        };
+        $this->app->instance(StorefrontApiClientInterface::class, $client);
+        $this->storefront = $client;
+
+        return $client;
+    }
+
+    protected function buyerIn(string $currency, array $prices, bool $fail = false): TestResponse
+    {
+        $this->mock(ShopServiceInterface::class, fn ($mock) => $mock->shouldReceive('isCurrencySupported')->andReturn(true));
+        Cache::put('currency_to_country_map', ['GBP' => 'GB', 'INR' => 'IN', 'USD' => 'US'], 3600);
+        $client = $this->pricingStorefront($prices, $fail);
+        $client->mockResponse('storefront/products/get_bundle_offer_context', ['data' => ['nodes' => [$this->productNode(100)]]]);
+
+        return $this->postJson('/api/v1/bundle-offers', ['type' => 'product', 'product_id' => '100'], ['X-Currency' => $currency]);
+    }
+
+    public function test_the_buyer_currency_and_rate_come_with_the_offers(): void
+    {
+        $this->published(['all' => true]);
+
+        $response = $this->buyerIn('INR', ['GB' => [91 => ['20.00', 'GBP']], 'IN' => [91 => ['2150.00', 'INR']]]);
+
+        $response->assertOk()->assertJsonPath('data.currency', 'GBP')->assertJsonPath('data.buyer.currency', 'INR');
+        $this->assertEqualsWithDelta(107.5, $response->json('data.buyer.rate'), 0.000001);
+    }
+
+    public function test_a_buyer_in_the_shop_currency_needs_no_lookup(): void
+    {
+        $this->published(['all' => true]);
+
+        $response = $this->buyerIn('GBP', []);
+
+        $response->assertOk()->assertJsonPath('data.buyer.currency', 'GBP')->assertJsonPath('data.buyer.rate', 1);
+        $this->assertSame(0, $this->storefront->priceCalls);
+    }
+
+    public function test_the_rate_is_kept_between_requests(): void
+    {
+        $this->published(['all' => true]);
+        $prices = ['GB' => [91 => ['20.00', 'GBP']], 'IN' => [91 => ['2150.00', 'INR']]];
+        $this->buyerIn('INR', $prices)->assertOk();
+        $calls = $this->storefront->priceCalls;
+
+        $this->postJson('/api/v1/bundle-offers', ['type' => 'product', 'product_id' => '100'], ['X-Currency' => 'INR'])->assertOk()->assertJsonPath('data.buyer.currency', 'INR');
+
+        $this->assertSame(2, $calls);
+        $this->assertSame($calls, $this->storefront->priceCalls);
+    }
+
+    public function test_the_dearest_offered_variant_sets_the_rate(): void
+    {
+        $funnel = $this->published(['all' => true]);
+        $funnel->items()->create([
+            'product_id' => 'gid://shopify/Product/8', 'variant_id' => self::variantId(81), 'product_title' => 'Dear', 'variant_title' => 'Default Title',
+            'price' => 1400, 'quantity' => 1, 'discount_type' => 'none', 'discount_value' => 0, 'position' => 2,
+        ]);
+        $this->feed->publish($funnel->load('items'));
+
+        $response = $this->buyerIn('INR', [
+            'GB' => [91 => ['20.00', 'GBP'], 81 => ['1400.00', 'GBP']],
+            'IN' => [91 => ['2000.00', 'INR'], 81 => ['150500.00', 'INR']],
+        ]);
+
+        $this->assertEqualsWithDelta(107.5, $response->json('data.buyer.rate'), 0.000001);
+    }
+
+    public function test_a_market_shopify_does_not_serve_is_shown_in_the_shop_currency(): void
+    {
+        $this->published(['all' => true]);
+
+        $response = $this->buyerIn('INR', ['GB' => [91 => ['20.00', 'GBP']], 'IN' => [91 => ['20.00', 'GBP']]]);
+
+        $response->assertOk()->assertJsonPath('data.buyer.currency', 'GBP')->assertJsonPath('data.buyer.rate', 1);
+    }
+
+    public function test_when_the_prices_cannot_be_read_the_offers_still_come_with_no_rate(): void
+    {
+        $this->published(['all' => true]);
+
+        $response = $this->buyerIn('INR', [], true);
+
+        $response->assertOk()->assertJsonPath('data.buyer.currency', 'INR')->assertJsonPath('data.buyer.rate', null);
+        $this->assertCount(1, $response->json('data.funnels'));
+    }
+
+    public function test_an_answer_without_funnels_has_no_rate_to_give(): void
+    {
+        $response = $this->buyerIn('INR', []);
+
+        $response->assertOk()->assertJsonPath('data.funnels', [])->assertJsonPath('data.buyer.currency', 'INR')->assertJsonPath('data.buyer.rate', null);
+        $this->assertSame(0, $this->storefront->priceCalls);
     }
 
     public function test_invalid_requests_are_rejected(): void
