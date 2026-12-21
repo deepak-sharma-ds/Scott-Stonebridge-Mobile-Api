@@ -260,6 +260,28 @@ class AppVersionTest extends TestCase
             ->assertJsonPath('meta.error_code', 'VALIDATION_ERROR');
     }
 
+    public function test_empty_platform_messages_fall_back_to_global_defaults(): void
+    {
+        config()->set('app_update.platforms.ios.message', '');
+        config()->set('app_update.platforms.ios.force_update_message', '');
+        config()->set('app_update.force_update_message', 'Global force message.');
+        config()->set('app_update.default_message', 'Global default message.');
+
+        $this->getJson('/api/v1/app/version?platform=ios&version=1.0.0')
+            ->assertOk()
+            ->assertJsonPath('data.force_update', true)
+            ->assertJsonPath('data.update_message', 'Global force message.');
+
+        $this->getJson('/api/v1/app/version?platform=ios&version=1.3.0')
+            ->assertOk()
+            ->assertJsonPath('data.force_update', false)
+            ->assertJsonPath('data.update_message', 'Global default message.');
+
+        $this->getJson('/api/v1/app/version?platform=ios&version=1.5.0')
+            ->assertOk()
+            ->assertJsonPath('data.update_message', null);
+    }
+
     public function test_version_check_rejects_invalid_version_format(): void
     {
         $invalidVersions = [

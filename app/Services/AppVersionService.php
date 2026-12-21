@@ -117,18 +117,25 @@ class AppVersionService extends BaseService implements AppVersionServiceInterfac
      */
     protected function resolveUpdateMessage(array $platformConfig, bool $forceUpdate, bool $updateAvailable): ?string
     {
+        // Empty env values (e.g. `APP_UPDATE_IOS_MESSAGE=`) resolve to '' and must fall through.
+        $platformMessage = filled($platformConfig['message'] ?? null) ? (string) $platformConfig['message'] : null;
+
         if ($forceUpdate) {
-            return $platformConfig['force_update_message']
-                ?? $platformConfig['message']
-                ?? config('app_update.force_update_message')
-                ?? config('app_update.default_message');
+            $forceMessage = filled($platformConfig['force_update_message'] ?? null)
+                ? (string) $platformConfig['force_update_message']
+                : null;
+
+            return $forceMessage
+                ?? $platformMessage
+                ?? (filled(config('app_update.force_update_message')) ? (string) config('app_update.force_update_message') : null)
+                ?? (filled(config('app_update.default_message')) ? (string) config('app_update.default_message') : null);
         }
 
         if ($updateAvailable) {
-            return $platformConfig['message']
-                ?? config('app_update.default_message');
+            return $platformMessage
+                ?? (filled(config('app_update.default_message')) ? (string) config('app_update.default_message') : null);
         }
 
-        return $platformConfig['message'] ?? null;
+        return $platformMessage;
     }
 }

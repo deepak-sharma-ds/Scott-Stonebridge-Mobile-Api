@@ -40,6 +40,7 @@ use App\Contracts\Services\Sales\StoreKnowledgeServiceInterface;
 use App\Contracts\Services\Sales\UpsellServiceInterface;
 use App\Contracts\Services\ShopServiceInterface;
 use App\Contracts\Services\ThemeServiceInterface;
+use App\Contracts\Services\ThemeStatusServiceInterface;
 use App\Contracts\Services\WishlistServiceInterface;
 use App\Contracts\Shopify\AdminApiClientInterface;
 use App\Contracts\Shopify\StorefrontApiClientInterface;
@@ -87,6 +88,7 @@ use App\Services\Shopify\ProfileService;
 use App\Services\Shopify\ShopService;
 use App\Services\Shopify\ThemeTemplateService;
 use App\Services\Shopify\WishlistService;
+use App\Services\ThemeStatusService;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\Paginator;
@@ -311,6 +313,11 @@ class AppServiceProvider extends ServiceProvider
         $this->app->bind(
             AppVersionServiceInterface::class,
             AppVersionService::class
+        );
+
+        $this->app->bind(
+            ThemeStatusServiceInterface::class,
+            ThemeStatusService::class
         );
     }
 

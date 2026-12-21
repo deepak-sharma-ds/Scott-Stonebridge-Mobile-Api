@@ -26,6 +26,7 @@ use App\Http\Controllers\Api\V1\Sales\TriggerController as AITriggerController;
 use App\Http\Controllers\Api\V1\Sales\UpsellController as AIUpsellController;
 use App\Http\Controllers\Api\V1\ShopController;
 use App\Http\Controllers\Api\V1\ThemeController;
+use App\Http\Controllers\Api\V1\ThemeStatusController;
 use App\Http\Controllers\Api\V1\WishlistController;
 use Illuminate\Support\Facades\Route;
 
@@ -245,6 +246,7 @@ Route::prefix('v1')->middleware([
      * Theme Routes (Public - Guest Friendly)
      *
      * GET /api/v1/theme/active - Get active theme information
+     * GET /api/v1/theme/winter-status - Get winter theme on/off status for the mobile app
      * GET /api/v1/theme/templates/{handle} - Get specific template by handle
      * GET /api/v1/theme/templates/by-type - Get template by type and optional suffix
      * GET /api/v1/theme/templates/json - Get template JSON by name
@@ -252,6 +254,7 @@ Route::prefix('v1')->middleware([
      */
     Route::prefix('theme')->group(function () {
         Route::get('/active', [ThemeController::class, 'getActiveTheme'])->name('api.v1.theme.active');
+        Route::get('/winter-status', [ThemeStatusController::class, 'winterStatus'])->name('api.v1.theme.winter-status');
         Route::get('/templates/json', [ThemeController::class, 'getTemplateJson'])->name('api.v1.theme.templates.json');
         Route::get('/templates/html', [ThemeController::class, 'getRenderedHtml'])->name('api.v1.theme.templates.html');
         Route::get('/templates/by-type', [ThemeController::class, 'getByType'])->name('api.v1.theme.templates.by-type');
