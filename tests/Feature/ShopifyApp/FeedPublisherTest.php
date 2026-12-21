@@ -86,6 +86,37 @@ class FeedPublisherTest extends TestCase
         $this->assertNull($entry->live_until);
     }
 
+    /**
+     * @return array<string, array{0: array<string, mixed>, 1: bool}>
+     */
+    public static function popupOnAddCases(): array
+    {
+        return [
+            'an old funnel without the flag' => [['product_page' => ['enabled' => true, 'style' => 'inpage']], false],
+            'inpage with the flag off' => [['product_page' => ['enabled' => true, 'style' => 'inpage', 'popup_on_add_to_cart' => false]], false],
+            'inpage with the flag on' => [['product_page' => ['enabled' => true, 'style' => 'inpage', 'popup_on_add_to_cart' => true]], true],
+            'popup style ignores the flag' => [['product_page' => ['enabled' => true, 'style' => 'popup', 'popup_on_add_to_cart' => true]], false],
+            'product page off ignores the flag' => [['product_page' => ['enabled' => false, 'style' => 'inpage', 'popup_on_add_to_cart' => true], 'cart_page' => ['enabled' => true]], false],
+            'cart page only' => [['product_page' => ['enabled' => false], 'cart_page' => ['enabled' => true]], false],
+        ];
+    }
+
+    /**
+     * @dataProvider popupOnAddCases
+     *
+     * @param  array<string, mixed>  $placements
+     */
+    public function test_the_feed_says_when_an_inpage_offer_also_opens_a_popup_on_add_to_cart(array $placements, bool $expected): void
+    {
+        $funnel = $this->funnel(['placements' => $placements]);
+
+        $this->feed->publish($funnel);
+
+        $payload = FunnelFeedEntry::query()->where('funnel_id', $funnel->id)->firstOrFail()->payload;
+        $this->assertSame($expected, $payload['popup_on_add']);
+        $this->assertSame($placements['product_page']['enabled'] ?? false ? ($placements['product_page']['style'] ?? 'inpage') : null, $payload['product_page']);
+    }
+
     public function test_the_triggers_are_indexed_by_product_collection_and_lower_cased_tag(): void
     {
         $funnel = $this->funnel(['trigger' => [

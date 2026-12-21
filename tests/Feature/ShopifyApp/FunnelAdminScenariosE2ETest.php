@@ -396,6 +396,7 @@ class FunnelAdminScenariosE2ETest extends TestCase
             'a colour that is not a colour' => [['design' => ['primary' => 'red; background:url(x)']], 'design'],
             'bad status' => [['status' => 'banana'], 'status'],
             'a bad popup style' => [['placements' => ['product_page' => ['enabled' => true, 'style' => 'fullscreen']]], 'style'],
+            'a popup flag that is not a boolean' => [['placements' => ['product_page' => ['enabled' => true, 'style' => 'inpage', 'popup_on_add_to_cart' => 'maybe']]], 'popup_on_add_to_cart'],
         ];
     }
 

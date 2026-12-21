@@ -109,6 +109,21 @@ class MobileBundleOffersTest extends TestCase
         return array_column($response->assertOk()->json('data.funnels'), 'id');
     }
 
+    public function test_the_app_is_told_which_funnels_open_a_popup_on_add_to_cart(): void
+    {
+        $this->published(['all' => true], ['product_page' => ['enabled' => true, 'style' => 'inpage', 'popup_on_add_to_cart' => true]]);
+        $this->mockProducts([$this->productNode(100)]);
+        $response = $this->postJson('/api/v1/bundle-offers', ['type' => 'product', 'product_id' => 'gid://shopify/Product/100']);
+        $response->assertJsonPath('data.funnels.0.product_page', 'inpage')->assertJsonPath('data.funnels.0.popup_on_add', true);
+
+        Funnel::query()->delete();
+        FunnelFeedEntry::query()->delete();
+        $this->published(['all' => true]);
+        $this->mockProducts([$this->productNode(100)]);
+        $this->postJson('/api/v1/bundle-offers', ['type' => 'product', 'product_id' => 'gid://shopify/Product/100'])
+            ->assertJsonPath('data.funnels.0.popup_on_add', false);
+    }
+
     public function test_a_product_page_gets_its_funnels_and_the_feed_shape(): void
     {
         $match = $this->published(['all' => false, 'products' => [['id' => 'gid://shopify/Product/100']]]);

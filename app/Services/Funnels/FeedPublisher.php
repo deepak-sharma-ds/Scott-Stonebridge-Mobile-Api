@@ -394,6 +394,10 @@ class FeedPublisher
             ],
             'product_page' => ($placements['product_page']['enabled'] ?? false) ? ($placements['product_page']['style'] ?? 'inpage') : null,
             'cart_page' => (bool) ($placements['cart_page']['enabled'] ?? false),
+            // An inpage offer that also opens a popup when the shopper clicks Add To Cart without taking the bundle.
+            'popup_on_add' => ($placements['product_page']['enabled'] ?? false)
+                && ($placements['product_page']['style'] ?? 'inpage') === 'inpage'
+                && (bool) ($placements['product_page']['popup_on_add_to_cart'] ?? false),
             'settings' => [
                 'hide_oos' => (bool) $settings['hide_out_of_stock'],
                 'show_compare' => (bool) $settings['show_compare_price'],

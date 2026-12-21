@@ -73,6 +73,7 @@ class FunnelRequest extends FormRequest
 
             'placements.product_page.enabled' => ['nullable', 'boolean'],
             'placements.product_page.style' => ['nullable', 'in:inpage,popup'],
+            'placements.product_page.popup_on_add_to_cart' => ['nullable', 'boolean'],
             'placements.cart_page.enabled' => ['nullable', 'boolean'],
 
             'settings.hide_out_of_stock' => ['nullable', 'boolean'],

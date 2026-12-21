@@ -24,7 +24,7 @@ class FunnelDefaults
     public static function placements(): array
     {
         return [
-            'product_page' => ['enabled' => true, 'style' => 'inpage'], // inpage | popup
+            'product_page' => ['enabled' => true, 'style' => 'inpage', 'popup_on_add_to_cart' => false], // style: inpage | popup; the flag adds a popup on Add To Cart to an inpage offer
             'cart_page' => ['enabled' => false],                     // popup
         ];
     }
